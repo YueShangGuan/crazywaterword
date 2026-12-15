@@ -111,7 +111,7 @@ async function readMyGuildAid(client, config, player, guildId) {
     const ready = !!row.helper && idText(row.helper.playerId) !== '0';
     if (ready && !idText(row.helper.playerId)) throw new Error('无法确认个人求助的协助者');
     return { id, itemId: row.reqItemId, material: displayMaterial(config, row.reqItemId), quantity: 1, endTime: row.endTime,
-      helper: ready ? row.helper.nickname || '联盟成员' : '', ready,
+      helper: ready ? row.helper.nickname || '联盟成员' : '', helperId: ready ? idText(row.helper.playerId) : '', ready,
       status: ready ? '待领取' : row.endTime > now ? '等待援助' : '已过期' };
   });
   if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('个人求助记录重复，请刷新后再试');

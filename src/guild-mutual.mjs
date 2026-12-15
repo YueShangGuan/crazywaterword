@@ -25,12 +25,15 @@ export function mutualOptions(input = {}, { draft = false } = {}) {
   const target = input.target ?? 20, mode = input.mode ?? 'all', memberIds = input.memberIds ?? [];
   const askEnabled = input.askEnabled ?? false, askTarget = input.askTarget ?? 20, askItemId = input.askItemId ?? '';
   const checkEverySeconds = input.checkEverySeconds ?? 15;
+  const askOutstanding = input.askOutstanding ?? 0, jitterSeconds = input.jitterSeconds ?? 2;
   if (!Number.isSafeInteger(target) || target < 0 || target > 20) throw new Error('今日赠送目标请输入0–20；0表示不赠送');
   if (!['all','selected'].includes(mode) || !Array.isArray(memberIds) || memberIds.length > 100 || new Set(memberIds).size !== memberIds.length || memberIds.some(id => typeof id !== 'string' || exactAutomationId(id) !== id)) throw new Error('请选择有效的盟友范围');
   if (!draft && target > 0 && mode === 'selected' && !memberIds.length) throw new Error('指定盟友模式至少选择一位盟友');
   if (typeof askEnabled !== 'boolean' || !Number.isSafeInteger(askTarget) || askTarget < 0 || askTarget > 20 || typeof askItemId !== 'string' || askItemId.length > 120 || (!draft && askEnabled && !askItemId)) throw new Error('请选择求助材料，并填写0–20之间的今日求助目标');
   if (!Number.isSafeInteger(checkEverySeconds) || checkEverySeconds < 1 || checkEverySeconds > 300) throw new Error('等待检查间隔请输入1–300秒的整数');
-  return { target, mode, memberIds: [...memberIds], askEnabled, askTarget, askItemId, checkEverySeconds };
+  if (!Number.isSafeInteger(askOutstanding) || askOutstanding < 0 || askOutstanding > 20) throw new Error('保持未领取求助条数请输入0–20；0表示发满今日求助目标');
+  if (!Number.isSafeInteger(jitterSeconds) || jitterSeconds < 0 || jitterSeconds > 30) throw new Error('推送抖动秒数请输入0–30的整数');
+  return { target, mode, memberIds: [...memberIds], askEnabled, askTarget, askItemId, checkEverySeconds, askOutstanding, jitterSeconds };
 }
 
 // 单次任务的预设独立于挂机设置和用量账本保存；恢复预设绝不恢复任务。
@@ -146,7 +149,7 @@ export function failGuildGiftAttempt(ledger, key, ticket, error) {
   const message = (error.prompt?.args?.join(' ') || error.message).replace(/^server prompt:\s*/i, '').trim();
   const countLimit = /(?:赠送|援助|帮助|互助|次数|额度)(?:次数|数量|额度)?(?:已|达|到|超过|超出|当日|今日|每日)*(?:上限|用尽|用完|耗尽|已满)|(?:次数|额度)(?:已)?不足/.test(message);
   const limit = Boolean(error.request === 'GuildAidHelpRequest' && error.prompt &&
-    !/对方|该盟友|该成员|接收|领取|求助次数|请求频率/.test(message) &&
+    !/对方|该盟友|该成员|接收|领取|求助次数|请求频率|已被[帮援领他其人]/.test(message) &&
     (countLimit || /^(?:今日|当日|每日)?已?达到?(?:每日|今日)?上限[。！!]?$/u.test(message)));
   const record = ledger.keyRecords()[key];
   if (record?.id === ticket.id) ledger.failGuildAidGift(key, record, limit);
@@ -191,7 +194,9 @@ async function mutualStep(context, options, startIdentity, day, signal, exchange
     try {
       const result = await operation.send(() => claimMyGuildAid(client,config,{player,enabled:allowed,beforeSend:(ids,records)=>{
         if (!allowed() || beijingDay(nowOf(client)*1000)!==day) throw new Error('领取前状态已变化');
-        selectedMaterialCount=records.filter(row=>row.itemId===options.askItemId).length;
+        // 只把指定盟友的援助计入回赠账目；第三人捐的材料照领，但不冒充对方的回赠。
+        const partnerIds = options.mode === 'selected' ? new Set(options.memberIds) : null;
+        selectedMaterialCount = records.filter(row => row.itemId === options.askItemId && (!partnerIds || partnerIds.has(row.helperId))).length;
         const digest=createHash('sha256').update([...ids].sort().join(',')).digest('hex').slice(0,32);
         operation.reserve({}, {}, {}, {uniqueKey:`guildAidClaim:${state.worldId}:${state.playerId}:${digest}`,details:{kind:'guildAidClaim',worldId:state.worldId,playerId:state.playerId,ids}});
       }}));
@@ -212,8 +217,10 @@ async function mutualStep(context, options, startIdentity, day, signal, exchange
     if(state.askReason || !valid(state.askUsed) || !valid(state.askLimit))return{done:true,received,reason:'无法确认今日求助次数：'+(state.askReason||'状态未知')};
     if(state.ownRequests.some(row=>row.itemId===options.askItemId && (row.ready || row.endTime>state.now)))exchange.seen=true;
     const limit=Math.min(options.askTarget,state.askLimit);
+    // 保持条数模式：对外可见的未援助求助达到条数就先不发布，等领取回赠后再补，缩短材料暴露时间。
+    const outstandingAsks=options.askOutstanding>0?state.ownRequests.filter(row=>row.itemId===options.askItemId && !row.ready && row.endTime>state.now).length:0;
     if(Object.values(ledger.keyRecords()).some(record=>!record.confirmed && matching(record,state) && record.details.kind==='guildAidAsk'))return{done:true,pending:true,received,reason:'上次发起求助结果待确认，不重复发布'};
-    if(state.askUsed<limit){
+    if(state.askUsed<limit && (options.askOutstanding===0 || outstandingAsks<options.askOutstanding)){
       if(!allowed() || state.day!==day || beijingDay(nowOf(client)*1000)!==day || ledger.snapshot().day!==day)return{done:true,received,reason:'发起求助前状态已变化'};
       const key=`guildAidAsk:${state.worldId}:${state.playerId}:${day}:${state.askUsed}`;
       if(ledger.hasKey(key))return{done:true,pending:true,received,reason:'同一次求助计数已有提交记录，等待刷新'};
@@ -278,18 +285,48 @@ async function mutualStep(context, options, startIdentity, day, signal, exchange
   }
 }
 
+// 服务器推送：有人援助我的求助、联盟出现新求助、求助被移除。只用来打断等待提前醒来，判断仍交给步骤本身。
+const AID_PUSH_NAMES = new Set(['SCGuildAidHelp', 'SCGuildAidRemove', 'SCNewGuildAidAsk']);
+
 export async function runGuildMutual(context, options, {signal,wait=sleep,onStep=()=>{}}={}) {
   options=mutualOptions(options);
   const actor=identity(context.player), day=beijingDay(nowOf(context.client)*1000);
   let sent=0,received=0,published=0;const exchange={seen:false,sent:0,received:0};
-  for(;;){
-    signal?.throwIfAborted();
-    if (!context.enabled()) throw new Error('账号已暂停或连接已变化');
-    const result=await (context.schedule??(work=>work()))(()=>mutualStep(context,options,actor,day,signal,exchange));
-    sent+=result.sent??0;received+=result.received??0;published+=result.published??0;exchange.sent=sent;
-    onStep({...result,sent,received,published,day});
-    if(result.done)return{...result,sent,received,published,day};
-    await wait(result.waiting?options.checkEverySeconds*1000:1000,undefined,{signal});
+  const client=context.client;
+  let jitterTimer=null,resolveWake=null,wakeQueued=false;
+  const fireWake=()=>{jitterTimer=null;wakeQueued=true;if(resolveWake){const resolve=resolveWake;resolveWake=null;resolve();}};
+  const onAidPush=({name,body={}})=>{
+    if (!AID_PUSH_NAMES.has(name)) return;
+    if (name === 'SCNewGuildAidAsk' && options.mode === 'selected') {
+      const askerId = exactAutomationId(body.asker?.playerId);
+      if (askerId && !options.memberIds.includes(askerId)) return;
+    }
+    if (jitterTimer) return;
+    const seconds = options.jitterSeconds ?? 0;
+    jitterTimer = setTimeout(fireWake, seconds > 0 ? Math.round((0.5 + Math.random()) * seconds * 1000) : 0);
+  };
+  const waitForWake = () => new Promise(resolve => { if (wakeQueued) { wakeQueued = false; resolve(); return; } resolveWake = resolve; });
+  client.on?.('message', onAidPush);
+  try {
+    for(;;){
+      signal?.throwIfAborted();
+      if (!context.enabled()) throw new Error('账号已暂停或连接已变化');
+      const result=await (context.schedule??(work=>work()))(()=>mutualStep(context,options,actor,day,signal,exchange));
+      sent+=result.sent??0;received+=result.received??0;published+=result.published??0;exchange.sent=sent;
+      if(result.waiting&&!result.done){
+        // 空闲上限：连续多轮等待毫无动静就收尾，不再无限轮询（有赠送/领取/发布的步骤会重置计数）。
+        exchange.idle=(result.sent||result.received||result.published)?0:(exchange.idle??0)+1;
+        const idleLimit=Math.max(4,Math.ceil(600/options.checkEverySeconds));
+        if(exchange.idle>=idleLimit){result.done=true;delete result.waiting;result.reason='连续'+idleLimit*options.checkEverySeconds+'秒无互助动静，任务结束，可重新开启';}
+      } else if(!result.waiting) exchange.idle=0;
+      onStep({...result,sent,received,published,day});
+      if(result.done)return{...result,sent,received,published,day};
+      const intervalWait=wait(result.waiting?options.checkEverySeconds*1000:1000,undefined,{signal});
+      await Promise.race([intervalWait,waitForWake()]);
+    }
+  } finally {
+    if (jitterTimer) clearTimeout(jitterTimer);
+    client.off?.('message', onAidPush);
   }
 }
 

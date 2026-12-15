@@ -8,7 +8,7 @@ export function guildMutualFixture(shared=null, { protocol = actualProtocol ??= 
   const now=Math.floor(Date.now()/1000),player={playerId:'9007199254740993',guildId:'9007199254741001',worldId:'2002001',level:37,nickname:'互助验证者'};
   const friend='9007199254740995',other='9007199254740997';
   const state=shared??{stock:{橡胶圈:1,木材:20},peerStock:0,askUsed:0,own:[],requests:Array.from({length:20},(_,i)=>({reqId:String(9007199254750000n+BigInt(i)),reqItemId:'橡胶圈',asker:{playerId:friend,nickname:'同名盟友'},askTime:now-30+i,endTime:now+3600})),
-    members:[{playerId:player.playerId,nickname:player.nickname},{playerId:friend,nickname:'同名盟友'},{playerId:other,nickname:'同名盟友'}],black:[],serverGuildId:player.guildId,autoReturn:false,writes:[],reads:[],onRead:null,onGift:null,failure:'',peak:1,serial:0};
+    members:[{playerId:player.playerId,nickname:player.nickname},{playerId:friend,nickname:'同名盟友'},{playerId:other,nickname:'同名盟友'}],black:[],serverGuildId:player.guildId,autoReturn:false,writes:[],reads:[],onRead:null,onGift:null,failure:'',peak:1,peakAsk:0,serial:0};
   const config={materialName:id=>id,tables:{ModuleOpenCfg:table([{moduleId:'联盟',playerLevel:16}]),GuildHelpCfg:table([{id:'橡胶圈',season:1},{id:'木材',season:1}]),GuildParamCfg:table([{paramName:'每日求助次数上限',paramValue:20}])}};
   const client=new EventEmitter();client.connected=true;client.serverClockOffsetMs=0;client.stop=()=>{client.connected=false;};client.snapshot=()=>({state:'READY',connected:client.connected});
   const reward={reward:{asset:[{type:1,id:'联盟币',num:1}]}};
@@ -41,6 +41,7 @@ export function guildMutualFixture(shared=null, { protocol = actualProtocol ??= 
       if(state.failure==='askReject'||state.askUsed>=20)throw reject(name,'今日求助次数已用完');
       if(state.failure==='askUnknown')throw new Error('模拟发布结果未知');
       state.askUsed++;state.own.push({reqId:String(9007199254770000n+BigInt(++state.serial)),reqItemId:body.reqItemId,endTime:now+86400});
+      state.peakAsk=Math.max(state.peakAsk??0,state.own.filter(row=>!row.helper).length);
       if(state.failure==='askAcceptedUnknown')throw new Error('模拟已发布但回包未知');
     }else if(name==='GotMyGuildAidRequest'){
       if(state.failure==='claimUnknown')throw new Error('模拟领取结果未知');

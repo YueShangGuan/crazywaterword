@@ -10,8 +10,9 @@ const run=(f,l,options,extra={})=>runGuildMutual(context(f,l),options,{wait:asyn
 const check=async(name,work)=>{try{await work();results.push({name,passed:true});console.log('通过：'+name);}catch(e){results.push({name,passed:false,error:e.stack});console.error('失败：'+name+'\n'+e.stack);}};
 try{
  await check('范围与0–20边界，指定盟友不能空选或用不精确ID',()=>{assert.equal(mutualOptions().target,20);for(const v of [-1,21,1.5,'20'])assert.throws(()=>mutualOptions({target:v}));assert.throws(()=>mutualOptions({mode:'selected'}));assert.throws(()=>mutualOptions({mode:'selected',memberIds:['9e16']}));assert.throws(()=>mutualOptions({askEnabled:true}));assert.equal(mutualOptions({target:0}).target,0);});
+ await check('保持未领取条数与推送抖动的范围校验，旧预设缺省补默认值',()=>{assert.equal(mutualOptions().askOutstanding,0);assert.equal(mutualOptions().jitterSeconds,2);for(const v of [-1,21,1.5,'1'])assert.throws(()=>mutualOptions({askOutstanding:v}));for(const v of [-1,31,1.5,'1'])assert.throws(()=>mutualOptions({jitterSeconds:v}));assert.equal(mutualOptions({askOutstanding:20,jitterSeconds:0}).askOutstanding,20);assert.equal(mutualOptions({}).jitterSeconds,2);});
  await check('互助预设按账号保存，未填完的选择不丢失且不能直接启动',()=>{
-  const preset={target:7,mode:'selected',memberIds:[],askEnabled:true,askTarget:9,askItemId:'',checkEverySeconds:1};
+  const preset={target:7,mode:'selected',memberIds:[],askEnabled:true,askTarget:9,askItemId:'',checkEverySeconds:1,askOutstanding:0,jitterSeconds:2};
   assert.deepEqual(saveMutualPreset('preset-a',preset),preset);assert.deepEqual(loadMutualPreset('preset-a'),preset);assert.equal(loadMutualPreset('preset-b').checkEverySeconds,15);assert.equal(loadMutualPreset('preset-b').target,20);
   assert.throws(()=>mutualOptions(loadMutualPreset('preset-a')));assert.equal(createGuildMutualTask().view().running,false);
   const selected={...preset,memberIds:['9007199254740995'],askItemId:'橡胶圈',mode:'all'};saveMutualPreset('preset-a',selected);assert.deepEqual(loadMutualPreset('preset-a').memberIds,selected.memberIds);
@@ -69,6 +70,48 @@ try{
   const f=guildMutualFixture(),l=ledger();let waiting=0;
   const result=await run(f,l,{target:1,askEnabled:true,askItemId:'橡胶圈',askTarget:1},{wait:async ms=>{if(ms===15000){waiting++;f.peerReturn();}}});
   assert.equal(waiting,1);assert.equal(result.sent,1);assert.equal(result.received,1);assert.equal(f.state.stock.橡胶圈,1);
+ });
+ await check('保持一条未领取求助：发一条、收一条再发下一条，材料不暴露两条',async()=>{
+  const f=guildMutualFixture(),l=ledger();f.state.autoReturn=true;
+  const result=await run(f,l,{target:3,mode:'selected',memberIds:[f.friend],askEnabled:true,askItemId:'橡胶圈',askTarget:3,askOutstanding:1});
+  assert.equal(result.published,3);assert.equal(result.sent,3);assert.equal(result.received,3);
+  assert.equal(f.state.peakAsk,1);assert.equal(l.snapshot().counters.guildAidAsks,3);
+ });
+ await check('第三人捐的材料照领但不冒充指定盟友回赠，账目不再提前收尾',async()=>{
+  const f=guildMutualFixture(),l=ledger();
+  f.state.own=[{reqId:'9007199254799988',reqItemId:'橡胶圈',endTime:Math.floor(Date.now()/1000)+3600,helper:{playerId:f.other,nickname:'路人盟友'}}];
+  f.state.stock.橡胶圈=0;
+  const result=await run(f,l,{target:1,mode:'selected',memberIds:[f.friend],askEnabled:true,askItemId:'橡胶圈',askTarget:1});
+  assert.equal(result.received,1);assert.equal(result.sent,1);
+  assert.match(result.reason,/无互助动静/);assert.equal(l.snapshot().uncertain,0);
+ });
+ await check('没有可互助对象时连续等待达上限自动结束，不再无限轮询',async()=>{
+  const f=guildMutualFixture(),l=ledger();f.state.requests=[];
+  const result=await run(f,l,{target:1});
+  assert.equal(result.sent,0);assert.match(result.reason,/无互助动静/);assert.equal(f.state.writes.length,0);
+ });
+ await check('援助推送按抖动打断等待间隔，任务结束后不再监听消息',async()=>{
+  const f=guildMutualFixture(),l=ledger();let polls=0;
+  const result=await run(f,l,{target:1,askEnabled:true,askItemId:'橡胶圈',askTarget:1,jitterSeconds:0},{wait:async ms=>{
+    if(ms!==15000)return;
+    polls++;
+    f.client.emit('message',{seq:0,name:'SCGuildAidHelp',body:{}});
+    if(polls===2)f.peerReturn();
+    return new Promise(()=>{});
+  }});
+  assert.equal(polls,2);assert.equal(result.sent,1);assert.equal(result.received,1);
+  assert.equal(f.client.listenerCount('message'),0);
+ });
+ await check('非指定盟友的新求助推送不唤醒等待，结束后同样释放监听',async()=>{
+  const f=guildMutualFixture(),l=ledger();f.state.requests=[];
+  const control=new AbortController();
+  setTimeout(()=>control.abort(new Error('推送未唤醒，测试到点结束')),120);
+  await assert.rejects(run(f,l,{target:1,mode:'selected',memberIds:[f.friend],jitterSeconds:0},{signal:control.signal,wait:async(ms,_,options)=>{
+    if(ms!==15000)return;
+    for(let i=0;i<3;i++){f.client.emit('message',{seq:0,name:'SCNewGuildAidAsk',body:{asker:{playerId:f.other}}});await new Promise(r=>setTimeout(r,10));}
+    return new Promise((resolve,reject)=>options?.signal?.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));
+  }}),/测试到点结束/);
+  assert.equal(f.client.listenerCount('message'),0);
  });
  await check('旧的同材料求助未过期也不会导致收足回赠后无限等待',async()=>{
   const f=guildMutualFixture(),l=ledger(),now=Math.floor(Date.now()/1000);f.state.autoReturn=true;
@@ -299,7 +342,7 @@ try{
  });
  await check('HTTP暂停断线时也能保存预设，账号隔离且重启恢复但不自动开任务',async()=>{
   fs.writeFileSync(path.join(dir,'accounts.json'),JSON.stringify({version:1,activeId:'preset-http-a',accounts:['preset-http-a','preset-http-b'].map(id=>({id,label:'预设验证',url:'ws://127.0.0.1:1',login:{},automation:{enabled:false,paused:true}}))}));
-  const {createConsole}=await import('../src/server.mjs'),preset={target:11,mode:'selected',memberIds:['9007199254740995'],askEnabled:true,askTarget:13,askItemId:'橡胶圈',checkEverySeconds:1};
+  const {createConsole}=await import('../src/server.mjs'),preset={target:11,mode:'selected',memberIds:['9007199254740995'],askEnabled:true,askTarget:13,askItemId:'橡胶圈',checkEverySeconds:1,askOutstanding:0,jitterSeconds:2};
   let app=createConsole({port:0});
   try{
    await app.listen();let root='http://127.0.0.1:'+app.server.address().port;
