@@ -25,7 +25,12 @@ export function commentsFixture() {
   client.stop = () => { client.connected = false; };
   const write = (name, body) => {
     state.writes.push({ name, body: structuredClone(body) });
-    if (name === 'GotMyGuildAidRequest') { if (!state.unknownAid) state.aids = state.aids.filter(row => !row.helper); return {}; }
+    if (name === 'GotMyGuildAidRequest') {
+      if (state.unknownAid) return {};
+      const claimed = state.aids.filter(row => row.helper);
+      state.aids = state.aids.filter(row => !row.helper);
+      return { reward: { asset: claimed.map(row => ({ type: 0, id: row.reqItemId, num: 1 })) } };
+    }
     if (name === 'DrawDailyTaskRewardRequest') {
       if (!state.unknownDaily) state.dailyTask.find(row => row.id === body.id).rewardClaimed = true;
       return { activity: 10 };
@@ -39,7 +44,7 @@ export function commentsFixture() {
   client.sendWatch = async (name, body) => { write(name, body); };
   client.request = async (name, body, responseName = name.replace(/Request$/, 'Response')) => {
     let value;
-    if (['DrawAfkRewardRequest', 'DrawDailyTaskRewardRequest'].includes(name)) value = write(name, body);
+    if (['DrawAfkRewardRequest', 'DrawDailyTaskRewardRequest', 'GotMyGuildAidRequest'].includes(name)) value = write(name, body);
     else {
       state.reads.push(name);
       if (state.beforeRead) await state.beforeRead(name);

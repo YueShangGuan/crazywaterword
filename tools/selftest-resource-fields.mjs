@@ -376,6 +376,27 @@ try {
     t.f.state.merge.executeTs = Math.floor(Date.now() / 1000) + 1800;
     await run(t); assert.equal(t.f.client.writes.length, 0);
   });
+  await test('合服匹配阶段不提前停派，执行前一小时或执行当天才暂停', async () => {
+    const realNow = Date.now, at = text => { const value = Date.parse(text); Date.now = () => value; };
+    try {
+      const executeTs = Math.floor(Date.parse('2026-12-20T00:05:00+08:00') / 1000);
+      at('2026-12-18T09:30:00+08:00');
+      let t = setup(); automatic(t); t.f.state.merge = { worldIds: [], executeTs, matchMaking: true };
+      assert.equal((await read(t)).reason, '');
+      await run(t); assert.equal(t.f.client.writes.length, 1);
+
+      at('2026-12-19T23:30:00+08:00');
+      t = setup(); automatic(t); t.f.state.merge = { worldIds: [], executeTs, matchMaking: true };
+      assert.match((await read(t)).reason, /合服期间暂停资源田派遣/);
+      await run(t); assert.equal(t.f.client.writes.length, 0);
+
+      at('2026-12-20T00:30:00+08:00');
+      t = setup(); automatic(t);
+      t.f.state.merge = { worldIds: [1001001, 1001002], executeTs: Math.floor(Date.parse('2026-12-20T12:00:00+08:00') / 1000), matchMaking: false };
+      assert.match((await read(t)).reason, /合服期间暂停资源田派遣/);
+      await run(t); assert.equal(t.f.client.writes.length, 0);
+    } finally { Date.now = realNow; }
+  });
   await test('自动化关闭且归队时开启原生委任，公共结算仍释放手动占田返航锁', async () => {
     const t = setup(); assert.equal(t.settings.resourceFields.enabled, false);
     await send(t, await preview(t)); t.f.finish(10, true);

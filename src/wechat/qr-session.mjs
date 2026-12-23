@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createWechatHttp, throwIfAborted, withAbort } from './http.mjs';
 import { fetchWechatLoginBuffer } from './login-buffer.mjs';
+import { createAppstoreDevice, APPSTORE_USER_AGENT, APPSTORE_REFERER } from './appstore-device.mjs';
 
 const CALLBACK = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth';
 const QR_APPID = 'wxd44977328b36e647';
@@ -34,20 +35,22 @@ function imageMime(bytes) {
   throw Error('微信二维码图片无效，请检查网络后重试');
 }
 
-export async function createWechatQrSession({ fetcher = fetch, signal, now = Date.now, timeoutMs = 20000, pollTimeoutMs = 35000, ttlMs = 300000, authorizationTimeoutMs = 120000 } = {}) {
+export async function createWechatQrSession({ fetcher = fetch, signal, now = Date.now, timeoutMs = 20000, pollTimeoutMs = 35000, ttlMs = 300000, authorizationTimeoutMs = 120000, createDevice = createAppstoreDevice } = {}) {
   throwIfAborted(signal);
   if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > 300000) throw Error('二维码有效期设置无效');
   if (!Number.isSafeInteger(authorizationTimeoutMs) || authorizationTimeoutMs < 1 || authorizationTimeoutMs > 120000) throw Error('微信授权有效期设置无效');
   const controller = new AbortController(), http = createWechatHttp({ fetcher, now });
   const joined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  // This is an internal polling flow, not a public callback receiver. Keep the
-  // appstore wire value; ownership is bound by UUID, isolated cookies and signal.
-  const state = 'web', id = randomUUID();
+  const id = randomUUID();
   const expiresAt = now() + ttlMs;
   let phase = 'waiting', uuid = '', qrImage = '', authorizeCode = '', credentials = null, loginBuffer = null;
   let pollJob = null, bufferJob = null, authorizationAttempted = false, authorizationFailed = false;
   let authorizedExpiresAt = 0, authorizationSignal;
-  function close() { controller.abort(); http.close(); authorizeCode = ''; credentials = null; loginBuffer = null; qrImage = ''; }
+  let device = null, state = '', qimei36 = '';
+  function close() {
+    controller.abort(); http.close(); device?.close(); device = null;
+    authorizeCode = ''; credentials = null; loginBuffer = null; qrImage = ''; state = ''; qimei36 = '';
+  }
   const externalAbort = () => close();
   signal?.addEventListener('abort', externalAbort, { once: true });
   const ensure = extra => {
@@ -61,10 +64,18 @@ export async function createWechatQrSession({ fetcher = fetch, signal, now = Dat
   const requestSignal = extra => AbortSignal.any([joined, ...(extra ? [extra] : []), ...(authorizationSignal ? [authorizationSignal] : [])]);
   const current = () => ({ phase });
   try {
+    throwIfAborted(joined);
+    if (typeof createDevice !== 'function') throw Error('微信设备标识无效，请重新扫码');
+    device = await createDevice({ signal: joined, now, timeoutMs });
+    throwIfAborted(joined);
+    if (!device || typeof device.guid !== 'string' || !/^[0-9a-f]{32}$/.test(device.guid)
+      || typeof device.qimei36 !== 'string' || !/^[0-9a-f]{36}$/.test(device.qimei36)
+      || typeof device.ensure !== 'function' || typeof device.close !== 'function') throw Error('微信设备标识无效，请重新扫码');
+    state = device.guid; qimei36 = device.qimei36;
     const oauth = new URL('https://open.weixin.qq.com/connect/qrconnect');
     oauth.search = new URLSearchParams({ appid: QR_APPID, redirect_uri: CALLBACK + '?login_type=WX', response_type: 'code',
       scope: 'snsapi_login,snsapi_runtime_pcsdk', state, fast_login: '1', self_redirect: 'true' }).toString();
-    const page = await http.request(oauth, { signal: joined, timeoutMs, maxBytes: 1024 * 1024, redirects: 3, headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const page = await http.request(oauth, { signal: joined, timeoutMs, maxBytes: 1024 * 1024, redirects: 3, headers: { 'User-Agent': APPSTORE_USER_AGENT } });
     ensure();
     const match = /\/connect\/qrcode\/([A-Za-z0-9_-]{1,256})(?=["'<>\s]|$)/.exec(page.bytes.toString('utf8'));
     if (!match) throw Error('未能获取微信登录二维码，请重试');
@@ -123,8 +134,12 @@ export async function createWechatQrSession({ fetcher = fetch, signal, now = Dat
           callback.search = new URLSearchParams({ login_type: 'WX', code: authorizeCode, state }).toString();
           try {
             stage('callback');
+            const readySignal = AbortSignal.any([requestSignal(extra), AbortSignal.timeout(timeoutMs)]);
+            await withAbort(device.ensure(), readySignal);
+            throwIfAborted(readySignal);
             await http.request(callback, { signal: requestSignal(extra), timeoutMs, maxBytes: 1024 * 1024, redirects: 3,
-              completeOnCookies: ['openid', 'accesstoken'], headers: { 'User-Agent': 'Mozilla/5.0' } });
+              completeOnCookies: ['openid', 'accesstoken'], headers: { 'User-Agent': APPSTORE_USER_AGENT, Referer: APPSTORE_REFERER,
+                Cookie: 'guid=' + state + '; qimei36=' + qimei36 } });
             ensure(extra);
             const values = new Map();
             for (const cookie of [...http.cookies(callback), ...http.cookies('https://yybadaccess.3g.qq.com/')]) if (!values.has(cookie.name)) values.set(cookie.name, cookie.value);

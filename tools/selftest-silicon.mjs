@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createUsageLedger, defaultSettings, validateSettings } from '../src/automation-settings.mjs';
-import { readSiliconMining, planSiliconMining, planSiliconMaintenance, previewSiliconEventRecall, recallSiliconForEvent, runSiliconMining, watchSiliconMining, siliconInWindow, siliconInterval } from '../src/silicon-mining.mjs';
+import { createUsageLedger, defaultSettings, exportAutomationSettings, validateSettings } from '../src/automation-settings.mjs';
+import { readSiliconMining, planSiliconMining, planSiliconMaintenance, previewSiliconEventRecall, recallSiliconForEvent, runSiliconMining, watchSiliconMining, siliconInWindow, siliconInterval, siliconStopDispatchOpensAt } from '../src/silicon-mining.mjs';
 import { fleetRecordReason, fleetDispatchView, bridgeFleetReservations, reserveDispatch } from '../src/fleet-availability.mjs';
 import { registerFleetReservations } from '../src/fleet-reservations.mjs';
 import { pendingPetrol } from '../src/dispatch-preview.mjs';
@@ -41,6 +41,29 @@ try {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f); f.player.worldId = 1001001;
     await run(f, s, ledger); assert.equal(f.client.reads.length, 0); assert.equal(f.client.writes.length, 0);
     f.player.worldId = 3001001; f.state.merge.matchMaking = true; await run(f, s, ledger); assert.equal(f.client.writes.length, 0);
+  });
+  await test('合服匹配阶段不提前停采，执行前一小时或执行当天才暂停', async () => {
+    const realNow = Date.now, at = text => { const value = Date.parse(text); Date.now = () => value; };
+    try {
+      const executeTs = Math.floor(Date.parse('2026-12-20T00:05:00+08:00') / 1000);
+      at('2026-12-18T09:30:00+08:00');
+      let f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
+      f.state.merge = { worldIds: [], executeTs, matchMaking: true };
+      assert.equal((await read(f, s, ledger)).reason, '');
+      await run(f, s, ledger); assert.deepEqual(f.client.writes.map(row => row.name), ['ChipMineSendFleetRequest']);
+
+      at('2026-12-19T23:30:00+08:00');
+      f = siliconFixture(); s = siliconSettings(); ledger = usage(f);
+      f.state.merge = { worldIds: [], executeTs, matchMaking: true };
+      assert.match((await read(f, s, ledger)).reason, /合服匹配或执行期间暂停硅矿派遣/);
+      await run(f, s, ledger); assert.equal(f.client.writes.length, 0);
+
+      at('2026-12-20T00:30:00+08:00');
+      f = siliconFixture(); s = siliconSettings(); ledger = usage(f);
+      f.state.merge = { worldIds: [1001001, 1001002], executeTs: Math.floor(Date.parse('2026-12-20T12:00:00+08:00') / 1000), matchMaking: false };
+      assert.match((await read(f, s, ledger)).reason, /合服匹配或执行期间暂停硅矿派遣/);
+      await run(f, s, ledger); assert.equal(f.client.writes.length, 0);
+    } finally { Date.now = realNow; }
   });
   await test('三舰队选择独立空位，确认派遣共享舰队锁和汽油', async () => {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f); for (const row of s.silicon.fleets) row.enabled = true;
@@ -125,6 +148,42 @@ try {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
     s.silicon.fleets[0].tiers = [];
     await run(f, s, ledger); assert.equal(f.client.writes.length, 0);
+  });
+  await test('达到只蹲阈值后仅派最高档矿位，未达阈值与阈值0时不变', async () => {
+    const build = times => {
+      const f = siliconFixture(), s = siliconSettings(), ledger = usage(f), fleet = s.silicon.fleets[0];
+      fleet.tiers = ['PURPLE', 'ORANGE']; fleet.emptyOnly = true;
+      for (let i = 0; i < 2; i++) f.enemy(i, '占矿玩家' + i, 900, 8, 5000);
+      f.state.reward.myRewardTimes = times; return { f, s, ledger };
+    };
+    let { f, s, ledger } = build(49); s.silicon.seniorOnlyAfter = 50;
+    assert.deepEqual((await plan(f, s, ledger)).actions.map(action => action.body.gridId), [4000]);
+    ({ f, s, ledger } = build(50)); s.silicon.seniorOnlyAfter = 50;
+    assert.deepEqual((await plan(f, s, ledger)).actions.map(action => action.body.gridId), [5000]);
+    ({ f, s, ledger } = build(50)); s.silicon.seniorOnlyAfter = 0;
+    assert.deepEqual((await plan(f, s, ledger)).actions.map(action => action.body.gridId), [4000]);
+  });
+  await test('达到只蹲阈值后撤回较低矿等上的舰队，最高档无位时注明待命', async () => {
+    const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
+    Object.assign(s.silicon.fleets[0], { tiers: ['PURPLE', 'ORANGE'] }); s.silicon.seniorOnlyAfter = 5;
+    f.state.reward.myRewardTimes = 4; f.occupy('1远征船', 4000, 0, 1);
+    let p = await plan(f, s, ledger); assert.equal(p.actions.length, 0); assert.match(p.rows[0].reason, /已在中等硅矿采集/);
+    f.state.reward.myRewardTimes = 5; p = await plan(f, s, ledger);
+    assert.deepEqual(p.actions.map(action => action.request), ['ChipMineRetreatRequest']);
+    assert.match(p.rows[0].reason, /只蹲高等/);
+    f.returnFleet('1远征船'); f.occupy('1远征船', 5000, 1, 1); p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 0); assert.match(p.rows[0].reason, /已在高等硅矿采集/);
+    const idle = siliconFixture(), is = siliconSettings(), il = usage(idle); is.silicon.fleets[0].tiers = ['ORANGE']; is.silicon.fleets[0].emptyOnly = true; is.silicon.seniorOnlyAfter = 5;
+    idle.state.reward.myRewardTimes = 5;
+    for (let i = 0; i < 3; i++) idle.enemy(i, '高等玩家' + i, 900, 8, 5000);
+    const ip = await plan(idle, is, il);
+    assert.equal(ip.actions.length, 0); assert.match(ip.rows[0].reason, /本周期已采5次，只蹲高等矿；/);
+  });
+  await test('旧存档缺少只蹲阈值时补默认0，不整份判损坏', () => {
+    const s = siliconSettings(); s.silicon.seniorOnlyAfter = 50;
+    const doc = exportAutomationSettings(s);
+    delete doc.settings.silicon.seniorOnlyAfter;
+    assert.equal(validateSettings(doc.settings).silicon.seniorOnlyAfter, 0);
   });
   await test('混选时初等矿只占空位，中等矿仍可抢占', async () => {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
@@ -215,7 +274,7 @@ try {
   });
   await test('巨轮提前召回按货轮刷新时刻是否落在参与时段判断', async () => {
     const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
-    Object.assign(s.treasure, { enabled: true, fleetIds: ['1远征船'], windows: ['08:00-08:01'], recallSilicon: true, recallLeadMinutes: 5 });
+    Object.assign(s.treasure, { enabled: true, fleetIds: ['1远征船'], recallFleetIds: ['1远征船'], windows: ['08:00-08:01'], recallSilicon: true, recallLeadMinutes: 5 });
     f.occupy('1远征船', 5000, 0, 1);
     const start = Math.floor(Date.now() / 86400000) * 86400;
     f.client.serverClockOffsetMs = (start - 30) * 1000 - Date.now();
@@ -227,14 +286,14 @@ try {
     for (const change of ['unknown', 'rescheduled', 'leftMine', 'disabled']) {
       const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
       s.silicon.enabled = false;
-      Object.assign(s.cityWar, { enabled: true, recallSilicon: true, recallLeadMinutes: 1, fleetIds: ['1远征船'] });
+      Object.assign(s.cityWar, { enabled: true, recallSilicon: true, recallLeadMinutes: 1, fleetIds: ['1远征船'], recallFleetIds: ['1远征船'] });
       f.occupy('1远征船',5000,0,1);
       const start = Math.floor(Date.now()/1000) + 45, source = 'cityWar';
       const previous = ledger.keyRecords();
       const preview = await previewSiliconEventRecall(f.client, f.protocol, f.config, f.player, s, ledger, source, start, f.state.fleets);
       assert.deepEqual(preview.actions.map(a => a.request), ['ChipMineRetreatRequest']);
       assert.deepEqual(f.client.writes, []); assert.deepEqual(ledger.keyRecords(), previous);
-      const recall = () => recallSiliconForEvent(f.client, f.protocol, f.config, f.player, { source, fleetIds: s.cityWar.fleetIds,
+      const recall = () => recallSiliconForEvent(f.client, f.protocol, f.config, f.player, { source, fleetIds: s.cityWar.recallFleetIds,
         getSettings: () => s, enabled: () => true, recallCurrent: () => s.cityWar.recallSilicon, ledger, report() {},
         verifyStart: async () => {
           if (change === 'leftMine') f.state.fleets[0].curGridIdx++;
@@ -252,6 +311,19 @@ try {
     await run(f, s, ledger, { heldForEvent: id => id === '1远征船' });
     assert.deepEqual(f.client.writes.map(w => w.body.fleetId), ['2远征船']);
     await run(f, s, ledger, { heldForEvent: () => false });
+    assert.deepEqual(f.client.writes.map(w => w.body.fleetId), ['2远征船','1远征船']);
+  });
+  await test('只有召回/派遣舰队名单中的舰队受提前停止派遣控制，其他舰队照常派遣', async () => {
+    const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
+    s.silicon.fleets[1].enabled = true;
+    const start = 100000;
+    assert.equal(siliconStopDispatchOpensAt({ recallSilicon: false, recallFleetIds: ['1远征船'], stopDispatchLeadMinutes: 15 }, start), null);
+    assert.equal(siliconStopDispatchOpensAt({ recallSilicon: true, recallFleetIds: [], stopDispatchLeadMinutes: 15 }, start), null);
+    assert.equal(siliconStopDispatchOpensAt({ recallSilicon: true, recallFleetIds: ['1远征船'], stopDispatchLeadMinutes: 15, windows: [] }, start), start - 900);
+    assert.equal(siliconStopDispatchOpensAt({ recallSilicon: true, recallFleetIds: ['1远征船'], stopDispatchLeadMinutes: 15, windows: ['08:00-09:00'] }, start), null);
+    await run(f, s, ledger, { dispatchStopped: id => id === '1远征船' });
+    assert.deepEqual(f.client.writes.map(w => w.body.fleetId), ['2远征船']);
+    await run(f, s, ledger, { dispatchStopped: () => false });
     assert.deepEqual(f.client.writes.map(w => w.body.fleetId), ['2远征船','1远征船']);
   });
   await test('旧硅矿维修加速配置只会触发普通维修，预览与挂机均不为维修花钻', async () => {
@@ -605,6 +677,131 @@ try {
     f.afterWrite = name => { if (name === 'ChipMineRetreatRequest') Object.assign(f.state.fleets[0], { state: 2, curGridIdx: 5000, targetGridIdx: 0, moveEndTs: Math.floor(Date.now() / 1000) + 60 }); };
     await run(f, s, ledger); await run(f, s, ledger); assert.deepEqual(f.client.writes.map(row => row.body.fleetId), ['1远征船']);
     assert.equal(ledger.keyRecords()['silicon-retreat:3001001:1'].details.huntTarget.index, 2); assert.equal((await plan(f, s, ledger)).actions.length, 0);
+  });
+  await test('硅矿兜底新设置默认关闭，预留时间、撤回开关和等级可校验，旧存档补默认值', () => {
+    const defaults = defaultSettings();
+    assert.equal(defaults.silicon.fallbackEnabled, false);
+    assert.equal(defaults.silicon.fallbackReserveMinutes, 0);
+    assert.equal(defaults.silicon.fallbackRetreatLow, false);
+    assert.deepEqual(defaults.silicon.fallbackTiers, ['PURPLE', 'BLUE']);
+    const s = siliconSettings();
+    Object.assign(s.silicon, { fallbackEnabled: true, fallbackReserveMinutes: 30, fallbackRetreatLow: true, fallbackTiers: ['BLUE', 'PURPLE'] });
+    assert.deepEqual(validateSettings(s).silicon.fallbackTiers, ['BLUE', 'PURPLE']);
+    for (const [field, value] of [['fallbackTiers', []], ['fallbackTiers', ['ORANGE']], ['fallbackTiers', ['BLUE', 'BLUE']], ['fallbackReserveMinutes', -1], ['fallbackReserveMinutes', 1.5]]) {
+      const draft = siliconSettings(); draft.silicon.fallbackEnabled = true; draft.silicon[field] = value;
+      assert.throws(() => validateSettings(draft), error => !!error.fields?.['silicon.' + field], field + '=' + JSON.stringify(value));
+    }
+    const doc = exportAutomationSettings(siliconSettings());
+    for (const field of ['fallbackEnabled', 'fallbackReserveMinutes', 'fallbackRetreatLow', 'fallbackTiers']) delete doc.settings.silicon[field];
+    const restored = validateSettings(doc.settings).silicon;
+    assert.equal(restored.fallbackEnabled, false); assert.equal(restored.fallbackReserveMinutes, 0);
+    assert.equal(restored.fallbackRetreatLow, false); assert.deepEqual(restored.fallbackTiers, ['PURPLE', 'BLUE']);
+  });
+  const fallbackSetup = (count, reserve) => {
+    const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
+    for (const row of s.silicon.fleets) row.enabled = true;
+    Object.assign(s.silicon, { fallbackEnabled: true, fallbackReserveMinutes: reserve });
+    f.state.reward.myRewardTimes = count;
+    f.state.reward.rewardResetTime = Math.floor(Date.now() / 1000) + 3610;
+    return { f, s, ledger };
+  };
+  await test('本期60分钟、已采94、预留30时触发兜底，三队优先中等矿空位', async () => {
+    const { f, s, ledger } = fallbackSetup(94, 30);
+    const p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 3);
+    assert(p.actions.every(action => action.fallback && action.kind === 'siliconDispatch' && action.gridId === 4000));
+    assert.deepEqual(p.actions.map(action => action.body.index).sort(), [0, 1, 2]);
+    assert.match(p.actions[0].label, /兜底采集中等硅矿/);
+  });
+  await test('本期60分钟、已采98、舰队1在采矿、预留30时不触发兜底，空闲队仍按常规选矿', async () => {
+    const { f, s, ledger } = fallbackSetup(98, 30);
+    f.occupy('1远征船', 5000, 0, 1);
+    const p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 2);
+    assert(p.actions.every(action => !action.fallback && action.gridId === 5000));
+    assert.deepEqual(p.actions.map(action => action.buildingId).sort(), ['2远征船', '3远征船']);
+  });
+  await test('兜底触发边界按所需次数不小于可采次数，预留时间会缩短可采轮次', async () => {
+    let { f, s, ledger } = fallbackSetup(95, 30);
+    let p = await plan(f, s, ledger);
+    assert(p.actions.every(action => !action.fallback), '所需5次小于可采6次时不触发');
+    ({ f, s, ledger } = fallbackSetup(94, 30));
+    p = await plan(f, s, ledger);
+    assert(p.actions.every(action => action.fallback), '所需6次达到可采6次时触发');
+    ({ f, s, ledger } = fallbackSetup(94, 50));
+    p = await plan(f, s, ledger);
+    assert(p.actions.every(action => !action.fallback), '预留50分钟后只剩10分钟，不触发兜底');
+    ({ f, s, ledger } = fallbackSetup(94, 0));
+    p = await plan(f, s, ledger);
+    assert(p.actions.every(action => !action.fallback), '默认预留0分钟时剩余轮次充足，不触发兜底');
+  });
+  await test('兜底按设置等级顺序找空位：中等矿满后转初等矿，只占空位不抢占', async () => {
+    let { f, s, ledger } = fallbackSetup(94, 30);
+    for (let i = 0; i < 3; i++) f.enemy(i, '中等占位' + i, 900, 8, 4000);
+    let p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 3);
+    assert(p.actions.every(action => action.fallback && action.gridId === 3000));
+    ({ f, s, ledger } = fallbackSetup(94, 30));
+    for (let i = 0; i < 3; i++) { f.enemy(i, '中等占位' + i, 900, 8, 4000); f.enemy(i, '低等占位' + i, 900, 8, 3000); }
+    p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 0);
+    assert(p.rows.every(row => /硅矿兜底：所选等级当前没有可用空位/.test(row.reason)));
+  });
+  await test('兜底等级只选初等矿时不占中等矿；未启用的舰队不参与也不计入可采次数', async () => {
+    let { f, s, ledger } = fallbackSetup(94, 30);
+    s.silicon.fallbackTiers = ['BLUE'];
+    let p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 3); assert(p.actions.every(action => action.fallback && action.gridId === 3000));
+    ({ f, s, ledger } = fallbackSetup(94, 30));
+    s.silicon.fleets[1].enabled = false; s.silicon.fleets[2].enabled = false;
+    p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 1); assert.equal(p.actions[0].buildingId, '1远征船'); assert.equal(p.actions[0].fallback, true);
+  });
+  await test('新一期72小时兜底未触发时，开启撤回低等矿舰队会召回初等矿舰队', async () => {
+    const build = retreatLow => {
+      const f = siliconFixture(), s = siliconSettings(), ledger = usage(f);
+      Object.assign(s.silicon, { fallbackEnabled: true, fallbackReserveMinutes: 30, fallbackRetreatLow: retreatLow });
+      f.state.reward.myRewardTimes = 0;
+      f.state.reward.rewardResetTime = Math.floor(Date.now() / 1000) + 72 * 3600;
+      f.occupy('1远征船', 3000, 0, 1);
+      return { f, s, ledger };
+    };
+    let { f, s, ledger } = build(true);
+    let p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 1);
+    assert.equal(p.actions[0].kind, 'siliconRetreat');
+    assert.equal(p.actions[0].request, 'ChipMineRetreatRequest');
+    assert.match(p.rows[0].reason, /兜底未触发，撤回低等矿舰队/);
+    ({ f, s, ledger } = build(false));
+    p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 0);
+  });
+  await test('兜底已触发时不撤回初等矿舰队，空闲队继续兜底；等待期间常规不派初等矿', async () => {
+    const { f, s, ledger } = fallbackSetup(94, 30);
+    Object.assign(s.silicon, { fallbackRetreatLow: true, fallbackTiers: ['PURPLE', 'BLUE'] });
+    f.occupy('1远征船', 3000, 0, 1);
+    let p = await plan(f, s, ledger);
+    assert.equal(p.actions.length, 2);
+    assert(p.actions.every(action => action.fallback && action.kind === 'siliconDispatch'));
+    assert(p.actions.every(action => action.buildingId !== '1远征船'));
+    // 未触发时常规舰队即使勾选初等矿，也不会被派去初等矿，避免与撤回开关反复拉锯。
+    const waiting = fallbackSetup(95, 30);
+    waiting.s.silicon.fallbackRetreatLow = true;
+    for (const row of waiting.s.silicon.fleets) row.tiers = ['BLUE'];
+    for (let i = 0; i < 3; i++) waiting.f.enemy(i, '低等占位' + i, 900, 8, 3000);
+    p = await plan(waiting.f, waiting.s, waiting.ledger);
+    assert.equal(p.actions.length, 0);
+  });
+  await test('兜底派遣走真实发送确认流程，三队依次出发并计入汽油预算', async () => {
+    const { f, s, ledger } = fallbackSetup(94, 30);
+    await run(f, s, ledger);
+    assert.equal(f.client.writes.length, 3);
+    assert(f.client.writes.every(write => write.name === 'ChipMineSendFleetRequest' && write.body.gridId === 4000));
+    assert.equal(f.state.fuel, 48500);
+    assert.equal(ledger.snapshot().counters.siliconPetrol, 1500);
+    assert.equal(ledger.snapshot().uncertain, 0);
+    await run(f, s, ledger);
+    assert.equal(f.client.writes.length, 3, '已在途的舰队不重复发送');
   });
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 console.log(`硅矿离线检查：${results.filter(Boolean).length}/${results.length}`); if (results.some(passed => !passed)) process.exitCode = 1;

@@ -160,7 +160,7 @@ export async function sweepTrials(client, config, level, enabled, log, scheduler
 }
 
 export async function runTrialStages(client, player, config, raidId, { maxFailures = 3, maxWins = Infinity, beforeBattle, signal, enabled = () => true,
-  schedule = work => work(), wait = sleep, onBattle = () => {}, executeBattle = work => work(), onLineupPhase } = {}) {
+  schedule = work => work(), wait = sleep, onBattle = () => {}, executeBattle = work => work(), onLineupPhase, rotate = null } = {}) {
   maxFailures = stageFailureLimit(maxFailures);
   const definition = config?.tables?.TrialRaidCfg?.data?.find(r => r.raidId === raidId);
   if (!definition) throw new Error('未知试炼副本');
@@ -200,14 +200,18 @@ export async function runTrialStages(client, player, config, raidId, { maxFailur
         const battle = { stage: next.stageId, level: next.stageLevel, won: after.passedStage >= next.stageId };
         if (lastStage !== battle.stage) failures = 0;
         lastStage = battle.stage;
-        if (battle.won) { wins++; failures = 0; } else failures++;
+        if (battle.won) { wins++; failures = 0; rotate?.reset?.(); } else failures++;
         onBattle({ ...battle, wins, failures });
         return battle;
       }, { mode: 'trial', raidId, stage: next.stageId, signal, enabled, onLineupPhase });
     });
     if (result.done) return { wins, failures, reason: result.reason };
     if (wins >= maxWins) return { wins, failures, reason: `本轮已通过 ${wins} 关，下轮继续` };
-    if (failures >= maxFailures) return { wins, failures, reason: `第 ${result.level} 关连续失败 ${failures} 次，已停止` };
+    if (failures >= maxFailures) {
+      // 多阵容轮换：当前阵容耗尽失败预算先换下一条，全部尝试过才停止。
+      if (rotate?.advance?.()) { failures = 0; continue; }
+      return { wins, failures, reason: `第 ${result.level} 关连续失败 ${failures} 次，已停止` + (rotate ? '，所选阵容已全部尝试' : '') };
+    }
   }
 }
 
@@ -226,7 +230,7 @@ export function createTrialTask(raidId) {
       }
       return view();
     },
-    start(options, open, report) {
+    start(options, open, report, rotate = null) {
       if (controller) throw new Error('该试炼已在推关');
       const maxFailures = stageFailureLimit(options.maxFailures);
       controller = new AbortController(); const { signal } = controller;
@@ -235,13 +239,18 @@ export function createTrialTask(raidId) {
       (async () => {
         try {
           const context = await open(); signal.throwIfAborted();
-          const result = await runTrialStages(context.client, context.player, context.config, raidId, { ...context, signal, maxFailures,
+          const result = await runTrialStages(context.client, context.player, context.config, raidId, { ...context, signal, maxFailures, rotate,
             onLineupPhase({ phase }) {
               state.lineupPhase = phase;
               state.lineupRestorePending = phase === 'pending' || phase === 'conflict';
               report?.(view());
             },
-            onBattle(info) { Object.assign(state, { stage: info.level, wins: info.wins, failures: info.failures, reason: `第 ${info.level} 关${info.won ? '已通关' : '未通关'}` }); report?.(view()); } });
+            onBattle(info) {
+              const lineup = !info.won && rotate?.label?.() ? `（阵容 ${rotate.label()}）` : '';
+              Object.assign(state, { stage: info.level, wins: info.wins, failures: info.failures,
+                reason: `第 ${info.level} 关${info.won ? '已通关' : `未通关 ${info.failures} 次`}${lineup}` });
+              report?.(view());
+            } });
           Object.assign(state, result);
         } catch (error) {
           state.reason = error.message;

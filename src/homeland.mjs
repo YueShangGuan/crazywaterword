@@ -2,11 +2,12 @@ import { clock, dayOf, digest, natural, positive, table } from './activity-actio
 import { exactAutomationId, createActionGuard } from './automation-policy.mjs';
 import { toNumber } from './client.mjs';
 import { gameplayOpenDay, worldOpenDays } from './extra-rewards.mjs';
-import { HOMELAND_ACTIONS, HOMELAND_DEFAULTS, homelandEnabled, homelandActionEnabled } from './homeland-settings.mjs';
-import { planHomelandMerges, sortHomelandOrders } from './homeland-merge.mjs';
+import { HOMELAND_ACTIONS, HOMELAND_DEFAULTS, homelandEnabled, homelandActionEnabled, homelandReserveAllows } from './homeland-settings.mjs';
+import { planHomelandMerges, sortHomelandOrders, orderRewardsBasket } from './homeland-merge.mjs';
 import { planHomelandProduction } from './homeland-production.mjs';
 import { planHomelandSupplies } from './homeland-supplies.mjs';
 import { planHomelandBoard } from './homeland-board.mjs';
+import { quoteHomelandOrder, liveLimitedOrders, HOMELAND_LIMITED_LIMITS } from './homeland-limited.mjs';
 
 const COIN = '家园币', SHOP = 15;
 const requests = {
@@ -24,6 +25,19 @@ const requests = {
   tech: ['HomelandTechUpRequest'], upgrade: ['HomelandLevelUpRequest'],
 };
 const settingsOf = options => ({ ...HOMELAND_DEFAULTS, ...(options.getSettings?.() ?? options.settings)?.homeland });
+// 优先采摘篮是双旦活动页的子开关，同时受双旦活动总开关控制；不是家园配置字段。
+const basketPreferenceEnabled = options => {
+  const settings = options.getSettings?.() ?? options.settings;
+  return settings?.activityAutomation?.doubleDan === true
+    && settings?.activityAutomation?.doubleDanBasketOrders === true;
+};
+const orderIsLive = (order, state) => {
+  const expiry = order.expireTs == null ? 0 : toNumber(order.expireTs);
+  return !(expiry > 0 && expiry <= state.now);
+};
+const liveBasketOrders = (state, options) => basketPreferenceEnabled(options)
+  ? state.orders.filter(order => orderRewardsBasket(order) && orderIsLive(order, state))
+  : [];
 const scopeOf = player => {
   const role = exactAutomationId(player?.playerId), world = exactAutomationId(player?.worldId);
   if (!role || !world) throw Error('无法确认家园角色和区服');
@@ -269,7 +283,14 @@ function reconcile(options, state) {
 }
 function plan(config, state, options) {
   const pref = settingsOf(options), actions = [], scope = scopeOf(options.player);
+  // Pending receipts must be checked against the full server order list, before
+  // any display/planning restriction to basket-reward orders.
   const pending = recordsFor(options).filter(([, row]) => !fullyConfirmed(row.details?.expected ?? {}, state) && !oldFreeClaim(row.details?.expected, state));
+  // 有采摘篮奖励的家园订单优先；没有任何这样的在期订单时回到原订单排序与处理。
+  if (basketPreferenceEnabled(options)) {
+    const basket = state.orders.filter(order => orderRewardsBasket(order) && orderIsLive(order, state));
+    if (basket.length) state = { ...state, preferBasketOrders: true, orders: basket };
+  }
   const counters = options.ledger?.snapshot().counters ?? {};
   const used = counters.homelandCoins ?? 0, usedStamina = counters.homelandStamina ?? 0;
   const add = (kind, target, body, detail, coinCost = 0, reason = '', evidence = {}) => {
@@ -330,7 +351,7 @@ function plan(config, state, options) {
     if (bought < limit) add('freeBox', product.id, { type: SHOP, id: product.id, num: 1 }, '领取商店免费宝箱，进入工坊奖励区', 0, '', { day: state.day, bought });
   }
   const board = quantities(state.board), warehouse = quantities(state.warehouse);
-  const orders = sortHomelandOrders(state.orders).map(order => {
+  const orders = sortHomelandOrders(state.orders, state.preferBasketOrders === true).map(order => {
     const requirements = new Map();
     for (const row of order.reqs) requirements.set(row.pieceCfgId, (requirements.get(row.pieceCfgId) ?? 0) + row.count);
     const needs = [...requirements].map(([id, num]) => ({ id, name: pieceName(config, id), num, board: board[id] ?? 0, warehouse: warehouse[id] ?? 0 }));
@@ -348,7 +369,8 @@ function plan(config, state, options) {
     }
     return { slot: order.slot, limited: order.orderType === 1, expiresAt, requirements: needs, ready: ready && !expired, synthesis: null };
   });
-  const mergePlans = planHomelandMerges(config, state, { takeWarehouse: true, warehouseBuffer: true });
+  const mergePlans = planHomelandMerges(config, state, { takeWarehouse: true, warehouseBuffer: true,
+    ...(options.mergeSearchLimits ? { searchLimits: options.mergeSearchLimits } : {}) });
   const productionPlans = planHomelandProduction(config, state, mergePlans);
   const boardPlan = planHomelandBoard(config, state, mergePlans);
   const recipes = mergePlans.map(merge => {
@@ -457,12 +479,145 @@ function plan(config, state, options) {
     staminaUsed: usedStamina,
   };
 }
+
+const ORDER_PRIORITY = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'mergeSupplies', 'useSupplies', 'openSupplies', 'takeRewards', 'warehouseBuffer', 'takeWarehouse', 'produceOrders', 'upgrade', 'unlockFloors', 'clean', 'tech'];
+const ORDER_ACTION_KINDS = new Set(['submitOrders', 'mergeOrders', 'produceOrders', 'takeWarehouse', 'warehouseBuffer']);
+const orderWorkAction = action => !action.forSupply && ORDER_ACTION_KINDS.has(action.kind);
+const actionSignature = action => digest([action.kind, Object.keys(action.body).sort().map(key => [key, action.body[key]])]);
+const proofSignature = first => digest([first.kind, Object.keys(first.body ?? {}).sort().map(key => [key, first.body[key]])]);
+const actionPurpose = action => digest([action.orderSlot ?? null, action.expected?.order ?? null,
+  action.expected?.forSupply === true]);
+const sortActions = (a, b) => Number(b.forUnlock) - Number(a.forUnlock)
+  || Number(a.forProduction && !a.forSpace) - Number(b.forProduction && !b.forSpace)
+  || ORDER_PRIORITY.indexOf(a.kind) - ORDER_PRIORITY.indexOf(b.kind)
+  || Number(b.recipeStep || b.forMerge) - Number(a.recipeStep || a.forMerge);
+
+function planForScope(config, state, options, scope) {
+  const pref = settingsOf(options);
+  if (scope?.mode === 'limited') {
+    const order = state.orders.find(row => orderIdentity(row) === scope.identity);
+    if (!order) return null;
+    const targetState = { ...state, orders: [order] };
+    const limits = { ...HOMELAND_LIMITED_LIMITS.mergeLimits, ...(options.limitedLimits?.mergeLimits ?? {}) };
+    return { order, state: targetState, view: plan(config, targetState, { ...options, mergeSearchLimits: limits }) };
+  }
+  // While the limited switch is on, an unaffordable limited order must never
+  // fall through to the ordinary order switch and bypass the budget decision.
+  const ordinaryState = pref.limitedOrders ? { ...state, orders: state.orders.filter(order => order.orderType !== 1) } : state;
+  return { state: ordinaryState, view: plan(config, ordinaryState, options) };
+}
+
+function targetActionForProof(view, target, first) {
+  if (!first || first.kind === 'wait') return null;
+  const wanted = proofSignature(first);
+  return view.actions.find(action => action.orderSlot === target.slot && !action.forSupply
+    && ORDER_ACTION_KINDS.has(action.kind) && !action.reason && actionSignature(action) === wanted) ?? null;
+}
+
+// Pure automatic decision shared by the loop, pre-send checks and read-only
+// preview. The caller owns the active-target preference; this function returns
+// the next preference without mutating a budget, an order or a network client.
+export function selectHomelandAutomatic(config, state, options) {
+  const pref = settingsOf(options), quoteLimits = options.limitedLimits ?? HOMELAND_LIMITED_LIMITS;
+  const skipped = [];
+  const preferBasketOrders = basketPreferenceEnabled(options);
+  const basketLive = liveBasketOrders(state, options);
+  const basketSlots = new Set(basketLive.map(order => order.slot));
+  if (pref.limitedOrders) {
+    let live = liveLimitedOrders(state, state.now, preferBasketOrders);
+    // 采摘篮优先是更强的订单偏好：有这类在期订单时，连限时队列也只先证明它们。
+    // 若采摘篮订单都是普通订单，这里为空并落到常规路径，不会先做无采摘篮的限时单。
+    if (basketLive.length) live = live.filter(orderRewardsBasket);
+    const active = live.find(order => orderIdentity(order) === options.activeLimitedKey);
+    const ordered = active ? [active, ...live.filter(order => order !== active)] : live;
+    for (const order of ordered) {
+      const identity = orderIdentity(order), targetState = { ...state, orders: [order] };
+      // Most candidates are skipped; do not build a full action plan until the
+      // bounded proof has shown that this order can actually start.
+      const proof = quoteHomelandOrder(config, targetState, order, quoteLimits);
+      if (proof.status !== 'affordable') {
+        skipped.push({ slot: order.slot, limited: true, status: proof.status, requiredStamina: null,
+          reason: proof.status === 'unreachable' ? proof.reason : '无法证明体力足够：' + proof.reason });
+        continue;
+      }
+      if (proof.requiredStamina > state.stamina) {
+        skipped.push({ slot: order.slot, limited: true, status: 'insufficient', requiredStamina: proof.requiredStamina,
+          reason: `订单 ${order.slot + 1} 保障体力 ${proof.requiredStamina}，当前工坊体力 ${state.stamina}，体力不够` });
+        continue;
+      }
+      const scoped = planForScope(config, state, options, { mode: 'limited', identity });
+      if (!scoped) continue;
+      if (proof.first.kind === 'wait') {
+        return { action: null, view: scoped.view, target: { slot: order.slot, identity }, proof,
+          activeKey: identity, waitUntil: proof.first.until, skipped,
+          status: 'waiting', reason: `限时订单 ${order.slot + 1} 等待生产器冷却至 ${proof.first.until}` };
+      }
+      const action = targetActionForProof(scoped.view, order, proof.first);
+      if (!action) {
+        if (scoped.view.pending.length) return { action: null, view: scoped.view, target: { slot: order.slot, identity }, proof,
+          activeKey: identity, skipped, status: 'pending', reason: '前次家园操作待确认，请刷新后核对' };
+        skipped.push({ slot: order.slot, limited: true, status: 'action-unavailable', requiredStamina: proof.requiredStamina,
+          reason: `订单 ${order.slot + 1} 已证明体力足够，但当前不能生成对应动作` });
+        continue;
+      }
+      return { action, view: scoped.view, target: { slot: order.slot, identity }, proof,
+        activeKey: identity, skipped, status: 'action', reason: '' };
+    }
+  }
+  const scoped = planForScope(config, state, options, { mode: 'routine' }), view = scoped.view;
+  // 采摘篮订单可突破「预留体力」；相同预留值仍作用于其他订单及非订单工作动作。
+  const reserveApplies = action => orderWorkAction(action) && !basketSlots.has(action.orderSlot);
+  const available = view.actions.filter(action => homelandActionEnabled(pref, action) && !action.reason);
+  const action = available.filter(action => !reserveApplies(action)
+    || homelandReserveAllows(pref, state.stamina, action.staminaCost)).sort(sortActions)[0];
+  if (action) return { action, view, target: null, activeKey: null, skipped, status: 'action', reason: '' };
+  const waiting = view.actions.filter(action => homelandActionEnabled(pref, action) && action.reason).map(action => action.reason);
+  const reserved = available.some(action => reserveApplies(action) && !homelandReserveAllows(pref, state.stamina, action.staminaCost));
+  if (reserved) waiting.push(`已保留工坊体力 ${Math.max(0, Number(pref.reserveStamina) || 0)} 点，暂不使用预留部分`);
+  return { action: null, view, target: null, activeKey: null, skipped, waiting,
+    status: view.pending.length ? 'pending' : 'idle',
+    reason: view.pending.length ? '前次家园操作待确认' : [...new Set([
+      ...skipped.map(row => row.reason), ...waiting,
+    ].filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' };
+}
+
+function assertAutomaticAction(config, state, options, action) {
+  const decision = selectHomelandAutomatic(config, state, options);
+  if (!decision.action || actionSignature(decision.action) !== actionSignature(action)
+    || actionPurpose(decision.action) !== actionPurpose(action))
+    throw Object.assign(Error(decision.reason || (decision.action
+      ? `自动订单已改选：${decision.action.detail}` : '自动订单策略已变化，请重新规划')), { notSent: true });
+}
+function ledgerWithoutCurrentHold(ledger, key) {
+  if (!ledger) return ledger;
+  return new Proxy(ledger, { get(target, property) {
+    if (property === 'keyRecords') return () => Object.fromEntries(Object.entries(target.keyRecords()).filter(([rowKey]) => rowKey !== key));
+    if (property === 'hasKey') return rowKey => rowKey === key ? false : target.hasKey(rowKey);
+    const value = target[property];
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+}
 const publicView = view => ({ ...view, actions: view.actions.map(({ body, expected, key, ...action }) => action) });
 export async function readHomeland(client, config, options) {
   check(options);
   const reason = available(client, config, options.player);
   if (reason) return { available: false, reason };
   const state = await snapshot(client, config, options);
+  if (options.automaticView) {
+    const decision = selectHomelandAutomatic(config, state, { ...options, clientProtocol: client.protocol,
+      activeLimitedKey: null, getSettings: options.getSettings });
+    const pref = settingsOf(options);
+    return publicView({ ...decision.view, orderPolicy: {
+      reserveStamina: Math.max(0, Number(pref.reserveStamina) || 0), limitedOrders: pref.limitedOrders === true,
+      basketOrdersPriority: basketPreferenceEnabled(options) && liveBasketOrders(state, options).length > 0,
+      stamina: state.stamina,
+      status: decision.status, reason: decision.reason, waitUntil: decision.waitUntil ?? null,
+      selectedLimited: decision.target ? { ...decision.target, requiredStamina: decision.proof?.requiredStamina ?? null } : null,
+      skippedLimited: decision.skipped,
+      selectedAction: decision.action ? { id: decision.action.id, detail: decision.action.detail,
+        staminaCost: decision.action.staminaCost, coinCost: decision.action.coinCost } : null,
+    } });
+  }
   return publicView(plan(config, state, { ...options, clientProtocol: client.protocol }));
 }
 
@@ -478,11 +633,15 @@ export async function executeHomeland(client, config, options) {
     && epoch === client.connectionEpoch && scopeOf(options.player) === scope;
   const state = await snapshot(client, config, { ...options, enabled: active });
   reconcile(options, state);
-  const view = plan(config, state, { ...options, clientProtocol: client.protocol });
+  const scoped = options.automatic ? planForScope(config, state, { ...options, clientProtocol: client.protocol }, options.scope)
+    : { view: plan(config, state, { ...options, clientProtocol: client.protocol }) };
+  const view = scoped?.view;
+  if (!view) return { status: 'rejected', message: '限时订单已结束或发生变化，请刷新后重试' };
   const action = view.actions.find(row => row.id === id);
   if (!action || action.token !== token || action.reason) return { status: 'rejected', message: action?.reason || '家园状态已变化，请刷新后重试' };
   const permitted = () => active()
-    && (!options.automatic || homelandEnabled(options.getSettings()) && homelandActionEnabled(settingsOf(options), action));
+    && (!options.automatic || homelandEnabled(options.getSettings()) && (options.scope?.mode === 'limited'
+      ? settingsOf(options).limitedOrders === true : homelandActionEnabled(settingsOf(options), action)));
   const [request, response] = requests[action.kind];
   const step = { kind: 'homeland', request, body: action.body, label: action.detail,
     costs: action.coinCost ? [{ id: COIN, num: action.coinCost }]
@@ -494,8 +653,11 @@ export async function executeHomeland(client, config, options) {
     if (!permitted()) return { status: 'cancelled', message: '家园操作已关闭或连接已变化' };
     ticket = await options.guard.before(step);
     const final = await snapshot(client, config, { ...options, enabled: active });
-    const fresh = plan(config, final, { ...options, clientProtocol: client.protocol }).actions.find(row => row.id === id);
+    const freshScoped = options.automatic ? planForScope(config, final, { ...options, clientProtocol: client.protocol }, options.scope)
+      : { view: plan(config, final, { ...options, clientProtocol: client.protocol }) };
+    const fresh = freshScoped?.view?.actions.find(row => row.id === id);
     if (!fresh || fresh.token !== token || fresh.reason) throw Object.assign(Error(fresh?.reason || '发送前家园状态已变化'), { notSent: true });
+    if (options.automatic) assertAutomaticAction(config, final, { ...options, clientProtocol: client.protocol }, fresh);
     hold = ledger.reserve(action.coinCost ? { homelandCoins: action.coinCost }
       : ['produceOrders', 'openSupplies'].includes(action.kind) ? { homelandStamina: action.staminaCost, homelandProductions: 1 }
         : action.kind === 'takeRewards' ? { homelandRewardTakes: 1 } : {},
@@ -505,6 +667,8 @@ export async function executeHomeland(client, config, options) {
       if (!permitted() || (action.expected.day !== undefined && dayOf(clock(client)) !== action.expected.day)
         || (action.coinCost && final.coins < action.coinCost)
         || (action.staminaCost && final.stamina < action.staminaCost)) throw Object.assign(Error('开关、资源、日期或连接已变化'), { notSent: true });
+      if (options.automatic) assertAutomaticAction(config, final, { ...options, clientProtocol: client.protocol,
+        ledger: ledgerWithoutCurrentHold(options.ledger, action.key) }, action);
       if (action.orderSlot !== null) {
         const order = final.orders.find(row => row.slot === action.orderSlot);
         if (!order || (count(order.expireTs ?? 0, '订单到期时间') > 0 && count(order.expireTs, '订单到期时间') <= clock(client))) throw Object.assign(Error('订单已到期'), { notSent: true });
@@ -551,10 +715,14 @@ export async function executeHomeland(client, config, options) {
 }
 
 const schedules = new WeakMap();
+const limitedTargets = new Map();
 // Server seconds; the loop converts this deadline with the current clock offset.
 export function homelandNextCheck(client, options) {
   const settings = options.getSettings(), pref = settingsOf(options);
-  if (!homelandEnabled(settings) || !Object.keys(HOMELAND_ACTIONS).some(key => pref[key])
+  if (!pref.limitedOrders && options.player) {
+    try { limitedTargets.delete(scopeOf(options.player)); } catch { /* An incomplete identity cannot own a live target. */ }
+  }
+  if (!homelandEnabled(settings) || !(pref.limitedOrders === true || Object.keys(HOMELAND_ACTIONS).some(key => pref[key]))
     || client.connected === false || !options.enabled()) return Infinity;
   const now = clock(client), previous = schedules.get(client);
   return previous?.signature === digest([pref, dayOf(now)]) ? previous.next : now;
@@ -564,11 +732,14 @@ export async function runHomeland(client, config, options) {
   if (homelandNextCheck(client, options) > now) return [];
   const signature = digest([pref, dayOf(now)]);
   const result = [], report = entry => { result.push(entry); options.report?.({ ...entry, label: entry.message, taskKey: 'homeland.enabled' }); };
-  const dailyOnly = !['submitOrders', 'unlockFloors', 'clean', 'tech', 'upgrade', 'useSupplies'].some(key => pref[key]);
+  const dailyOnly = !pref.limitedOrders && !['submitOrders', 'unlockFloors', 'clean', 'tech', 'upgrade', 'useSupplies'].some(key => pref[key]);
   const maxActions = positive(options.maxActions) ? Math.min(options.maxActions, 20) : 20;
   const started = Date.now();
-  let resumeSoon = false;
+  let resumeSoon = false, retryAt = null;
+  let targetScope;
   try {
+    targetScope = scopeOf(options.player);
+    if (!pref.limitedOrders) limitedTargets.delete(targetScope);
     const completion = scopeOf(options.player) + 'daily:' + dayOf(now) + ':' + digest([pref.freeStamina, pref.freeBox]);
     if (dailyOnly && options.ledger.hasDailyCompletion(completion)) return [];
     for (let i = 0; i < maxActions && options.enabled() && homelandEnabled(options.getSettings()); i++) {
@@ -576,25 +747,28 @@ export async function runHomeland(client, config, options) {
       if (reason) { report({ skipped: true, message: reason }); break; }
       const state = await snapshot(client, config, options);
       reconcile(options, state);
-      const view = plan(config, state, { ...options, clientProtocol: client.protocol });
       const current = settingsOf(options);
-      const priority = ['freeStamina', 'freeBox', 'submitOrders', 'mergeOrders', 'mergeSupplies', 'useSupplies', 'openSupplies', 'takeRewards', 'warehouseBuffer', 'takeWarehouse', 'produceOrders', 'upgrade', 'unlockFloors', 'clean', 'tech'];
-      const candidates = view.actions.filter(action => homelandActionEnabled(current, action));
-      const action = candidates.filter(action => !action.reason).sort((a, b) => Number(b.forUnlock) - Number(a.forUnlock)
-        || Number(a.forProduction && !a.forSpace) - Number(b.forProduction && !b.forSpace)
-        || priority.indexOf(a.kind) - priority.indexOf(b.kind)
-        || Number(b.recipeStep || b.forMerge) - Number(a.recipeStep || a.forMerge))[0];
+      const decision = selectHomelandAutomatic(config, state, { ...options, getSettings: options.getSettings,
+        clientProtocol: client.protocol, activeLimitedKey: limitedTargets.get(targetScope) ?? null });
+      const view = decision.view, action = decision.action;
+      if (decision.activeKey) limitedTargets.set(targetScope, decision.activeKey);
+      else limitedTargets.delete(targetScope);
       if (!action) {
-        const waiting = candidates.map(row => row.reason);
+        const waiting = [];
         if (current.submitOrders) waiting.push(view.boardReason, ...view.orders.map(row => row.synthesis?.reason));
         if (current.useSupplies) waiting.push(view.supplyReason);
         if (dailyOnly && !view.pending.length && (!current.freeStamina || view.freeStaminaClaimed)
           && (!current.freeBox || view.freeBoxClaimed)) options.ledger.markDailyCompletion(completion);
-        report({ skipped: true, status: view.pending.length ? 'pending' : 'waiting', message: view.pending.length
-          ? '前次家园操作待确认' : [...new Set(waiting.filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
+        if (decision.status === 'waiting' && decision.waitUntil) retryAt = decision.waitUntil;
+        if (decision.status === 'waiting') report({ skipped: true, status: 'waiting', message: decision.reason });
+        else report({ skipped: true, status: decision.status === 'pending' ? 'pending' : 'waiting',
+          message: decision.status === 'pending' ? '前次家园操作待确认'
+            : [...new Set([decision.reason, ...waiting.filter(Boolean)].filter(Boolean))].join('；') || '所选家园任务已完成，等待下一次检查' });
         break;
       }
       const outcome = await executeHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,
+        scope: decision.target ? { mode: 'limited', identity: decision.target.identity } : { mode: 'routine' },
+        activeLimitedKey: decision.activeKey,
         guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) });
       report(outcome);
       if (outcome.status !== 'confirmed') break;
@@ -606,7 +780,8 @@ export async function runHomeland(client, config, options) {
   } finally {
     // The next batch rereads and replans; no board, action or token crosses a
     // queue boundary. Idle/error/pending outcomes retain the normal interval.
-    schedules.set(client, { signature, next: clock(client) + (resumeSoon ? 1 : pref.checkEverySeconds) });
+    schedules.set(client, { signature, next: resumeSoon ? clock(client) + 1
+      : retryAt === null ? clock(client) + pref.checkEverySeconds : Math.max(clock(client), retryAt) });
   }
   return result;
 }

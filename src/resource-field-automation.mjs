@@ -185,7 +185,9 @@ export async function readResourceFieldState(client, protocol, config, player, o
   if (!map || !cities) state.reason ||= '地图或城池归属未同步';
   if (!state.fleetsSynced || !Array.isArray(water?.building)) state.reason ||= '舰队或编队未同步';
   if (!Array.isArray(merge?.worldIds)) state.reason ||= '合服状态未同步';
-  else if (merge.matchMaking || (merge.worldIds.length && merge.executeTs > 0 && (state.checkedAt >= merge.executeTs - 3600 || day(state.checkedAt) === day(merge.executeTs)))) state.reason ||= '合服期间暂停资源田派遣';
+  // 与游戏客户端一致：匹配阶段本身不暂停，只在执行前一小时或执行当天停派。
+  else if ((merge.matchMaking || (merge.worldIds.length && merge.executeTs > 0))
+    && (state.checkedAt >= merge.executeTs - 3600 || day(state.checkedAt) === day(merge.executeTs))) state.reason ||= '合服期间暂停资源田派遣';
   // A radar event on this tile takes precedence in the official client.
   const radar = radarResponse?.radarInfo;
   if (!Array.isArray(radar?.events)) state.reason ||= '雷达事件未同步';

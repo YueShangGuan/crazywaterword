@@ -1,4 +1,16 @@
 @layer page {
+  .page {
+    display: grid;
+    gap: 0.75rem;
+  }
+
+  .tabsBar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
   .content {
     container: inventory / inline-size;
     display: grid;
@@ -8,17 +20,12 @@
 
   .toolbar,
   .row,
-  .facets,
-  .kinds {
+  .facets {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem;
     min-width: 0;
-  }
-
-  .kinds {
-    margin-inline-end: auto;
   }
 
   .search {
@@ -59,10 +66,6 @@
   }
 
   @container inventory (max-width: 40rem) {
-    .kinds {
-      flex-basis: 100%;
-    }
-
     .search {
       flex: 1 1 8rem;
     }

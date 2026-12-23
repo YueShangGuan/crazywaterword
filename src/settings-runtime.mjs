@@ -16,7 +16,7 @@ const collections = {
   maps: { tables: ['MuseumExpeditionStageCfg'], fields: ['museum.maps'] },
   heroes: { tables: ['HeroCfg'], fields: ['heroes.heroIds'] },
   petSpecies: { tables: ['PetBreedCfg'], fields: ['pet.species'] },
-  expeditionFleets: { tables: ['BuildingUnlockCfg'], fields: ['treasure.fleetIds', 'cityWar.fleetIds',
+  expeditionFleets: { tables: ['BuildingUnlockCfg'], fields: ['treasure.fleetIds', 'treasure.recallFleetIds', 'cityWar.fleetIds', 'cityWar.recallFleetIds',
     'cityWar.defenceFleetIds', 'radar.fleetIds', 'worldBoss.fleetIds', 'pirateHunt.fleetIds', 'resourceFields.fleetIds'] },
   forgeBuildings: { tables: ['BuildingUnlockCfg'], fields: ['forge.buildingIds'] },
   forgeRecipes: { tables: ['BuildingEquipMakeCfg'], fields: ['forge.recipeIds'] },

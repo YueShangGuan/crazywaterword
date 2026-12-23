@@ -11,6 +11,7 @@ import { treasureRewardOptions } from './treasure-reward-filter.mjs';
 import { dailyWindowPattern } from './daily-time-windows.mjs';
 import { hasResidentMaterialRules } from './resident-materials.mjs';
 import { activityAutomationDefaults, activityAutomationFields } from './activity-automation.mjs';
+import { doubleDanTaskKeys } from './double-dan-tasks.mjs';
 import { APPOINTMENT_PRIORITIES, DEFAULT_APPOINTMENT_PRIORITIES, normalizeAppointmentPriorities } from './appointment-priorities.mjs';
 import { validateLineupSettings, validateFleetLineupBindings } from './saved-lineups.mjs';
 import { fleetSpeedDefaults, fleetSpeedEnabled, FLEET_SPEED_NUMBERS, validateFleetSpeeds } from './fleet-speed-settings.mjs';
@@ -25,7 +26,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 79;
+export const SETTINGS_SCHEMA_VERSION = 81;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -94,7 +95,7 @@ export const DEFAULT_SETTINGS = {
   league: { dailyBattleLimit: 1, maxPowerRatio: 0, claimTask: false },
   tasks: { main: false, branch: false, achievements: false },
   progression: { enabled: false, mainline: false, trials: false, raidIds: ['1','2','3'], maxFailures: 3 },
-  lineups: { presets: [], mainlinePresetId: '', trialPresets: [] },
+  lineups: { presets: [], mainlinePresetId: '', mainlinePresetIds: [], trialPresets: [] },
   trials: { paid: false, ads: false, raidIds: ['1','2','3'], paidPerRaidLimit: 1, dailyDiamondBudget: 450, maxSingleCost: 50 },
   fleetDispatch: { priority: ['cityWar','pirateHunt','worldBoss','follow','treasure','radar','silicon','resourceFields'] },
   resourceFields: { enabled: false, refillAfterLoss: false, allocationMode: 'ratio', ratios: { ...defaultResourceFieldAmounts }, quotas: { ...defaultResourceFieldAmounts },
@@ -107,16 +108,17 @@ export const DEFAULT_SETTINGS = {
   pirateHunt: { enabled: false, maxFailures: 3, fleetIds: [], minDurabilityPercent: 80, checkEverySeconds: 15 },
   treasure: { enabled: false, windows: [], autoJoin: false, qualities: Object.keys(treasureQualityLabels), follow: false, followMode: 'trigger', fleetIds: [], followNames: [], followPlayerIds: [], avoidPlayerIds: [],
     rewardItems: [], ...treasureRewardFilterDefaults, ...treasureChaseDefaults, avoidNames: [], allowHostile: false, minDurabilityPercent: 80,
-    maxProgress: 90, personalProgressLimit: 20, dailyDispatchLimit: 0, checkEverySeconds: 15, participationMode: 'untilFull', repeatAttack: false,
-    autoRepair: false, recallSilicon: false, recallLeadMinutes: 5,
+    maxProgress: 90, personalProgressLimit: 20, dailyDispatchLimit: 0, checkEverySeconds: 15, checkJitterPercent: 0, actionDelaySeconds: 0, participationMode: 'untilFull', repeatAttack: false,
+    autoRepair: false, recallSilicon: false, recallFleetIds: [], recallLeadMinutes: 5, stopDispatchLeadMinutes: 15,
     marchSpeedUp: false, outboundSpeedUp: true, marchTargetSeconds: 60,
     returnSpeedUp: false, returnTargetSeconds: 60, dailyDiamondLimit: 0, returnDailyDiamondLimit: 0,
     fallbackEnabled: false, fallbackAfter: '21:00', fallbackTargetRewards: 3,
     fallbackQualities: ['PURPLE', 'BLUE'], fallbackMediumRewardPriority: [], fallbackSmallRewardPriority: [] },
   // 攻守目标由跟随全局的舰队共用；每队还可独立保存两套策略。
   cityWar: { enabled: false, fleetIds: [], defenceFleetIds: [], targetMode: 'alliance', targetPriority: 'fewestAllied', cityRefs: [],
-    defenceTargetMode: 'alliance', defenceTargetPriority: 'fewestAllied', defenceCityRefs: [], fleetStrategies: {}, autoRepair: false,
-    nativeCommissionLimit: -1, repairBelowPercent: 80, reserveDuringWar: false, recallSilicon: false, recallLeadMinutes: 5, checkEverySeconds: 15 },
+    defenceTargetMode: 'alliance', defenceTargetPriority: 'fewestAllied', defenceCityRefs: [],
+    fallbackAttackPriority: 'fewestAllied', fallbackDefencePriority: 'fewestAllied', fleetStrategies: {}, autoRepair: false,
+    nativeCommissionLimit: -1, repairBelowPercent: 80, reserveDuringWar: false, recallSilicon: false, recallFleetIds: [], recallLeadMinutes: 5, stopDispatchLeadMinutes: 15, checkEverySeconds: 15 },
   forge: { decompose: false, decomposeQualities: [], enabled: false, nativeAuto: false, collect: true, craft: true, buildingIds: [], recipeIds: [], universal: false,
     universalReserve: 0, checkEverySeconds: 30 },
   antique: { enabled: false, activate: false, activateQualities: [], star: false, starQualities: [], targetStar: 0, universal: false,
@@ -173,6 +175,7 @@ const constraints = {
   'pet.levelUids': strings(),
   'forge.decomposeQualities': { ...strings(5), values: ['GREEN','BLUE','PURPLE','ORANGE','RED'] },
   'cargo.dailyLoadLimit': int(), 'pet.species': strings(), 'pet.quality': { kind: 'choice', values: ['BLUE', 'PURPLE', 'ORANGE', 'RED'] },
+  'homeland.reserveStamina': int(2_000_000_000),
   'homeland.checkEverySeconds': int(86400, 30),
   'museum.factorMode': { kind: 'choice', values: ['materials', 'recommended'] },
   'museum.fullRecommendedFactor': int(3, 1), 'museum.partialRecommendedFactor': int(3, 1), 'museum.noRecommendedFactor': int(3, 1),
@@ -204,7 +207,10 @@ const constraints = {
   'treasure.minDurabilityPercent': int(100), 'treasure.maxProgress': int(100, 1),
   'treasure.personalProgressLimit': int(100),
   'treasure.recallLeadMinutes': int(1440, 1), 'cityWar.recallLeadMinutes': int(1440, 1),
+  'treasure.stopDispatchLeadMinutes': int(1440, 1), 'cityWar.stopDispatchLeadMinutes': int(1440, 1),
+  'treasure.recallFleetIds': strings(10), 'cityWar.recallFleetIds': strings(10),
   'treasure.dailyDispatchLimit': int(1000), 'treasure.checkEverySeconds': int(300, 5),
+  'treasure.checkJitterPercent': int(50), 'treasure.actionDelaySeconds': int(10),
   'treasure.avoidPlayerIds': strings(100), 'treasure.participationMode': { kind: 'choice', values: ['untilFull', 'always'] },
   'treasure.followMode': { kind: 'choice', values: ['trigger', 'eachTime'] },
   'treasure.marchTargetSeconds': int(3600), 'treasure.returnTargetSeconds': int(3600), 'treasure.dailyDiamondLimit': int(100000000), 'treasure.returnDailyDiamondLimit': int(100000000),
@@ -217,6 +223,8 @@ const constraints = {
   'cityWar.defenceTargetMode': { kind: 'choice', values: ['alliance', 'selected'] },
   'cityWar.defenceTargetPriority': { kind: 'choice', values: ['fewestAllied', 'original'] },
   'cityWar.defenceCityRefs': strings(100),
+  'cityWar.fallbackAttackPriority': { kind: 'choice', values: ['fewestAllied', 'original'] },
+  'cityWar.fallbackDefencePriority': { kind: 'choice', values: ['fewestAllied', 'original'] },
   'cityWar.fleetStrategies': { kind: 'cityWarFleetStrategies' },
   'cityWar.repairBelowPercent': int(100, 1), 'cityWar.checkEverySeconds': int(300, 5),
   'forge.buildingIds': strings(10), 'forge.recipeIds': strings(100), 'forge.universalReserve': int(),
@@ -359,12 +367,14 @@ function simplifyHomelandSettings(settings) {
   if (!plain(settings?.homeland)) return settings;
   const homeland = { ...settings.homeland };
   for (const key of ['mergeOrders', 'produceOrders', 'buildProducers', 'takeWarehouse', 'warehouseBuffer', 'keepStamina', 'dailyStaminaLimit',
-    'keepCoins', 'dailyCoinLimit', 'targetLevel', 'targetTech']) delete homeland[key];
+    'keepCoins', 'dailyCoinLimit', 'targetLevel', 'targetTech', 'preferBasketOrders']) delete homeland[key];
   return { ...settings, homeland };
 }
 function validateCurrentSettings(input, { partial = false, catalog = null } = {}) {
   if (plain(input) && !Object.hasOwn(input, 'homeland')) input = { ...input, homeland: { ...HOMELAND_DEFAULTS } };
-  if (plain(input?.homeland)) input = simplifyHomelandSettings({ ...input, homeland: { useSupplies: false, ...input.homeland } });
+  if (plain(input?.homeland)) {
+    input = simplifyHomelandSettings({ ...input, homeland: { useSupplies: false, ...input.homeland } });
+  }
   // An already-open settings page can still submit the retired fields.
   // Ignore only these known fields; every other setting remains strict.
   input = migrateVersion10Settings(migrateVersion9Settings(migrateVersion8Settings(migrateVersion7Settings(migrateVersion6Settings(migrateVersion5Settings(migrateVersion4Settings(migrateVersion3Settings(migrateVersion2Settings(input)))))))));
@@ -403,6 +413,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   input = migrateVersion61Settings(input);
   input = migrateVersion62Settings(input);
   input = migrateVersion70Settings(input);
+  input = migrateVersion79Settings(input);
   input = migrateMerchantPreset(input, DEFAULT_SETTINGS.merchant);
   if (plain(input?.merchant) && !Object.hasOwn(input.merchant, 'periodPointerLimit')) {
     input = { ...input, merchant: { ...input.merchant, periodPointerLimit: DEFAULT_SETTINGS.merchant.periodPointerLimit } };
@@ -424,6 +435,66 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   // the missing field; explicit values still pass through strict validation.
   if (plain(input) && plain(input.alliance) && !Object.hasOwn(input.alliance, 'askDailyLimit')) {
     input = { ...input, alliance: { ...input.alliance, askDailyLimit: DEFAULT_SETTINGS.alliance.askDailyLimit } };
+  }
+  // 只蹲最高矿等阈值是后加设置项；旧存档与旧页面提交都缺这个键，只补缺失值，显式配置仍走严格校验。
+  if (plain(input?.silicon) && !Object.hasOwn(input.silicon, 'seniorOnlyAfter')) {
+    input = { ...input, silicon: { ...input.silicon, seniorOnlyAfter: DEFAULT_SETTINGS.silicon.seniorOnlyAfter } };
+  }
+  // 硅矿兜底是后加设置项；旧存档与旧页面只补缺失默认值，显式配置保持原样。
+  if (plain(input?.silicon)) {
+    const missing = ['fallbackEnabled', 'fallbackReserveMinutes', 'fallbackRetreatLow', 'fallbackTiers']
+      .filter(field => !Object.hasOwn(input.silicon, field));
+    if (missing.length) {
+      input = { ...input, silicon: { ...input.silicon } };
+      for (const field of missing) input.silicon[field] = structuredClone(DEFAULT_SETTINGS.silicon[field]);
+    }
+  }
+  // 城战兜底策略是后加设置项；旧存档和旧页面缺少时补默认的按队数与距离选择，显式选择保持原样。
+  if (plain(input?.cityWar)) {
+    const missing = ['fallbackAttackPriority', 'fallbackDefencePriority']
+      .filter(field => !Object.hasOwn(input.cityWar, field));
+    if (missing.length) {
+      input = { ...input, cityWar: { ...input.cityWar } };
+      for (const field of missing) input.cityWar[field] = DEFAULT_SETTINGS.cityWar[field];
+    }
+  }
+  // 提前停止派遣硅矿是后加设置项；旧存档和旧页面缺少时补默认 15 分钟，显式配置仍走严格校验。
+  // 旧版召回沿用活动参与舰队名单；新名单缺项时复制原名单，之后可独立选择受控舰队。
+  for (const group of ['treasure', 'cityWar']) {
+    if (!plain(input?.[group])) continue;
+    const missing = {};
+    if (!Object.hasOwn(input[group], 'recallFleetIds')) {
+      missing.recallFleetIds = Array.isArray(input[group].fleetIds) ? [...input[group].fleetIds] : [];
+    }
+    if (!Object.hasOwn(input[group], 'stopDispatchLeadMinutes')) {
+      missing.stopDispatchLeadMinutes = DEFAULT_SETTINGS[group].stopDispatchLeadMinutes;
+    }
+    if (Object.keys(missing).length) input = { ...input, [group]: { ...input[group], ...missing } };
+  }
+  // 在线礼包是后加的挂机开关；旧存档和旧页面提交缺少该键时补默认关闭，不覆盖显式选择。
+  if (plain(input?.schedule) && !Object.hasOwn(input.schedule, 'onlineGiftRewards')) {
+    input = { ...input, schedule: { ...input.schedule, onlineGiftRewards: false } };
+  }
+  // 双旦活动的免费领取开关是后加项；旧存档与旧页面只补缺失值，显式选择保持原样。
+  if (plain(input?.schedule)) {
+    const missing = doubleDanTaskKeys.filter(key => !Object.hasOwn(input.schedule, key));
+    if (missing.length) input = { ...input, schedule: { ...input.schedule,
+      ...Object.fromEntries(missing.map(key => [key, false])) } };
+  }
+  if (plain(input?.activityAutomation) && !Object.hasOwn(input.activityAutomation, 'doubleDan')) {
+    input = { ...input, activityAutomation: { ...input.activityAutomation, doubleDan: false } };
+  }
+  if (plain(input?.activityAutomation) && !Object.hasOwn(input.activityAutomation, 'doubleDanBasketOrders')) {
+    input = { ...input, activityAutomation: { ...input.activityAutomation, doubleDanBasketOrders: false } };
+  }
+  // 万吨/硅矿的节奏随机化是后加的可选项；旧存档缺少时补 0（维持原调度）。
+  for (const [group, fields] of [['treasure', ['checkJitterPercent', 'actionDelaySeconds']],
+    ['silicon', ['checkJitterPercent', 'actionDelaySeconds']]]) {
+    if (!plain(input?.[group])) continue;
+    const missing = fields.filter(field => !Object.hasOwn(input[group], field));
+    if (!missing.length) continue;
+    input = { ...input, [group]: { ...input[group] } };
+    for (const field of missing) input[group][field] = DEFAULT_SETTINGS[group][field];
   }
   const errors = Object.create(null);
   const output = defaultSettings();
@@ -557,6 +628,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (output.treasure.enabled && !output.treasure.autoJoin && !output.treasure.follow && !output.treasure.chase) errors['treasure.autoJoin'] = '请至少开启自动参加、跟随指定玩家或追杀';
   if (output.treasure.enabled && !output.treasure.fleetIds.length) errors['treasure.fleetIds'] = '请明确选择参与巨轮的舰队，空名单不会派遣';
   if (output.treasure.fallbackEnabled && !output.treasure.fallbackQualities.length) errors['treasure.fallbackQualities'] = '开启兜底前，请至少选择一种货轮';
+  if (output.silicon.fallbackEnabled && !output.silicon.fallbackTiers.length) errors['silicon.fallbackTiers'] = '开启兜底前，请至少选择一种硅矿等级';
   if (output.treasure.follow && !output.treasure.followNames.length && !output.treasure.followPlayerIds.length && !errors['treasure.followNames'] && !errors['treasure.followPlayerIds']) errors['treasure.followNames'] = '开启跟随前，请添加玩家完整昵称或角色ID';
   if (output.treasure.chase && !output.treasure.chaseNames.length && !output.treasure.chasePlayerIds.length && !errors['treasure.chaseNames'] && !errors['treasure.chasePlayerIds']) errors['treasure.chasePlayerIds'] = '开启追杀前，请选择对手或填写完整昵称';
   for (const field of ['followNames', 'avoidNames', 'chaseNames']) if (output.treasure[field].some(value => value !== value.trim() || value.length > 40 || /[\r\n\u0000-\u001f]/.test(value))) errors['treasure.' + field] = '请输入不重复的完整昵称，每项不超过40字符，不含首尾空格或换行';
@@ -564,8 +636,10 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (!output.alliance.memberIds.every(validPlayerIdText)) errors['alliance.memberIds'] = '请填写完整的正整数角色 ID';
   if (!output.pet.levelUids.every(validPlayerIdText)) errors['pet.levelUids'] = '请选择编号有效的海兽';
   if (output.treasure.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['treasure.fleetIds'] = '请选择有效的远征舰队';
+  if (output.treasure.recallFleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['treasure.recallFleetIds'] = '请选择有效的召回/派遣舰队';
   if (output.cityWar.enabled && !output.cityWar.fleetIds.length) errors['cityWar.fleetIds'] = '请明确选择参与城战接续的舰队';
   if (output.cityWar.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['cityWar.fleetIds'] = '请选择有效的远征舰队';
+  if (output.cityWar.recallFleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['cityWar.recallFleetIds'] = '请选择有效的召回/派遣舰队';
   if (output.cityWar.defenceFleetIds.some(value => !output.cityWar.fleetIds.includes(value))) errors['cityWar.defenceFleetIds'] = '防守舰队必须包含在城战参与舰队中';
   const legacyCityRefs = new Set();
   for (const id of output.cityWar.fleetIds) {
@@ -589,9 +663,9 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
       'factory.blockedCollectionTypes': 'collectionBuildings', 'factory.simulatedTargets': 'factoryProducts',
       'resident.blockedMaterials': 'materials', 'museum.factorMaterials': 'materials', 'museum.maps': 'maps', 'museum.targetFragments': 'museumFragments',
       'heroes.heroIds': 'heroes', 'pet.species': 'petSpecies',
-      'treasure.fleetIds': 'expeditionFleets', 'treasure.rewardItems': 'materials',
+      'treasure.fleetIds': 'expeditionFleets', 'treasure.recallFleetIds': 'expeditionFleets', 'treasure.rewardItems': 'materials',
       'treasure.fallbackMediumRewardPriority': 'materials', 'treasure.fallbackSmallRewardPriority': 'materials',
-      'cityWar.fleetIds': 'expeditionFleets', ...Object.fromEntries([...legacyCityRefs].map(refs => ['cityWar.' + refs, 'cityTargets'])),
+      'cityWar.fleetIds': 'expeditionFleets', 'cityWar.recallFleetIds': 'expeditionFleets', ...Object.fromEntries([...legacyCityRefs].map(refs => ['cityWar.' + refs, 'cityTargets'])),
       'radar.fleetIds':'expeditionFleets','worldBoss.fleetIds':'expeditionFleets','resourceFields.fleetIds':'expeditionFleets',
       'pirateHunt.fleetIds': 'expeditionFleets',
       'forge.buildingIds': 'forgeBuildings', 'forge.recipeIds': 'forgeRecipes',
@@ -644,7 +718,8 @@ export function settingsCatalog(config) {
       factoryType: r.buildType,
     }))),
     collectionBuildings: buildings.filter(r => collectionTypes.has(r.value)),
-    guildTech: unique(rows('GuildTechCfg').map(r => option(r.techId, r.name || '科技 ' + r.techId))),
+    guildTech: unique(rows('GuildTechCfg').map(r => option(r.techId,
+      (r.name || '科技 ' + r.techId) + '（S' + r.season + '·' + r.type + '）'))),
     materials, treasureRewards: treasureRewardOptions(config, materials),
     discountItems: [...shopIds].map(id => option(id, materialLabels.get(id) ?? id)),
     treasureQualities: Object.entries(treasureQualityLabels).map(([value, label]) => option(value, label)),
@@ -836,6 +911,10 @@ settingsMigrations.set(76, settings => plain(settings?.homeland)
   ? { ...settings, homeland: { buildProducers: false, useSupplies: false, ...settings.homeland } } : settings);
 settingsMigrations.set(77, simplifyHomelandSettings);
 settingsMigrations.set(78, simplifyHomelandSettings);
+settingsMigrations.set(79, migrateVersion79Settings);
+settingsMigrations.set(80, settings => plain(settings?.homeland) ? { ...settings, homeland: {
+  reserveStamina: 0, limitedOrders: false, ...settings.homeland,
+} } : settings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {
@@ -1288,6 +1367,15 @@ function migrateVersion70Settings(settings) {
   const schedule = settings?.schedule;
   if (!plain(schedule) || (Object.hasOwn(schedule, 'monthCardDaily') && Object.hasOwn(schedule, 'seasonCardDaily'))) return settings;
   return { ...settings, schedule: { monthCardDaily: false, seasonCardDaily: false, ...schedule } };
+}
+
+// 主线多阵容轮换：旧存档只有单个 mainlinePresetId，换算成单元素列表，
+// 避免新键的空列表在校验时遮蔽旧选择；单选语义保持不变。
+function migrateVersion79Settings(settings) {
+  const lineups = settings?.lineups;
+  if (!plain(lineups) || Object.hasOwn(lineups, 'mainlinePresetIds')) return settings;
+  const legacy = typeof lineups.mainlinePresetId === 'string' ? lineups.mainlinePresetId : '';
+  return { ...settings, lineups: { ...lineups, mainlinePresetIds: legacy ? [legacy] : [] } };
 }
 
 function migrateVersion57Settings(settings) {

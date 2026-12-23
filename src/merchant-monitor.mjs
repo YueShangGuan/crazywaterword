@@ -49,10 +49,15 @@ export function watchMerchant(client) {
       }
     } else if (name === 'SCTradeCityReport') {
       if (positive(body?.cityId) && (body.cityId === cityId || ports.has(body.cityId))) invalidate('已知港口商情已变化');
-    } else if (name === 'SCAllActivity' && eventKey(body?.trade) !== eventKey(event)) {
-      event = body?.trade ? { period: body.trade.period, startTime: body.trade.startTime, endTime: body.trade.endTime } : null;
-      cityId = null; destination = null; market = null; ports.clear(); inboundShips.clear(); priorityAt = 0;
-      invalidate('海商王活动期次或时间已变化');
+    } else if (name === 'SCTradeOpen'
+      || (name === 'SCAllActivity' && (body?.trade !== undefined || !client.protocol?.SCTradeOpen))) {
+      // v80 起海商王时段改由独立的 SCTradeOpen 推送下发，SCAllActivity 不再携带 trade。
+      // 旧协议和旧测试仍可能把 trade 放在 SCAllActivity；有 trade 时同样处理。
+      if (eventKey(body?.trade) !== eventKey(event)) {
+        event = body?.trade ? { period: body.trade.period, startTime: body.trade.startTime, endTime: body.trade.endTime } : null;
+        cityId = null; destination = null; market = null; ports.clear(); inboundShips.clear(); priorityAt = 0;
+        invalidate('海商王活动期次或时间已变化');
+      }
     }
   };
   const onClose = () => { event = null; cityId = null; destination = null; market = null; ports.clear(); inboundShips.clear();

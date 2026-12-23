@@ -107,78 +107,82 @@ try {
     assert.equal(f.client.listenerCount('sent'), 0);
   });
 
-  await test('赠送已回执后回读断线，恢复凭原证据结算且不重复赠送', async () => {
-    const file = path.join(directory, 'gift-read.json'), f = fixture();
-    f.state.onRead = name => {
-      if (name === 'AllItemRequest' && f.state.writes.length) {
-        throw Object.assign(new Error('回读未发送'), { notSent: true, request: name });
-      }
-    };
-    assert.equal((await run(f, ledger(file), { target: 1 })).pending, true);
-    assert.equal(ledger(file).snapshot().uncertain, 1);
-    f.state.onRead = null;
-    const usage = ledger(file);
-    assert.equal((await run(fixture(f.state), usage, { target: 1 })).pending, undefined);
-    assert.equal(usage.snapshot().uncertain, 0);
-    assert.equal(f.state.writes.filter(row => row.name === 'GuildAidHelpRequest').length, 1);
-  });
-
-  await test('发布求助丢回包后凭计数和新请求核销', async () => {
+  await test('发布求助结果未知后重启凭真实计数和新请求核销，不重发', async () => {
     const f = fixture(), usage = ledger();
     const options = { target: 0, askEnabled: true, askItemId: '橡胶圈', askTarget: 1 };
     f.state.failure = 'askAcceptedUnknown';
     assert.equal((await run(f, usage, options)).pending, true);
     f.state.failure = '';
-    await run(fixture(f.state), usage, options);
+    const rebuilt = fixture(f.state), result = await run(rebuilt, usage, options);
+    assert.equal(result.pending, undefined);
+    assert.equal(usage.snapshot().uncertain, 0);
+    assert.equal(usage.snapshot().counters.guildAidAsks, 1);
+    assert.equal(rebuilt.state.writes.filter(row => row.name === 'GuildAidAskRequest').length, 1);
+  });
+
+  await test('发布已生效但确认失败保留预留，重启凭实际新请求核销', async () => {
+    const f = fixture(), file = path.join(directory, 'ask-confirm-failed.json'), usage = ledger(file);
+    const send = f.client.sendWatch;
+    f.client.sendWatch = async (name, ...args) => {
+      const result = await send(name, ...args);
+      if (name === 'GuildAidAskRequest') throw new Error('发布后确认读取中断');
+      return result;
+    };
+    const options = { target: 0, askEnabled: true, askItemId: '橡胶圈', askTarget: 1 };
+    assert.equal((await run(f, usage, options)).pending, true);
+    assert.equal(usage.snapshot().uncertain, 1);
+    const rebuilt = fixture(f.state), recovered = await run(rebuilt, usage, options);
+    assert.equal(recovered.pending, undefined); assert.equal(usage.snapshot().uncertain, 0);
+    assert.equal(rebuilt.state.writes.filter(row => row.name === 'GuildAidAskRequest').length, 1);
+  });
+
+  await test('领取回执已到但个人列表刷新失败，按回执结算且重启不重复领取', async () => {
+    const f = fixture(), file = path.join(directory, 'claim-confirm-failed.json'), usage = ledger(file);
+    readyClaim(f);
+    let failRefresh = true;
+    f.state.onRead = name => {
+      if (failRefresh && name === 'MyGuildAidRequest' && f.state.writes.some(row => row.name === 'GotMyGuildAidRequest')) {
+        failRefresh = false;
+        throw new Error('领取后个人列表读取中断');
+      }
+    };
+    assert.equal((await run(f, usage, { target: 0 })).pending, true);
+    assert.equal(usage.snapshot().uncertain, 0);
+    const rebuilt = fixture(f.state), recovered = await run(rebuilt, usage, { target: 0 });
+    assert.equal(recovered.pending, undefined); assert.equal(usage.snapshot().uncertain, 0);
+    assert.equal(rebuilt.state.writes.filter(row => row.name === 'GotMyGuildAidRequest').length, 1);
+  });
+
+  await test('发布和领取明确未发送会取消预留，同一账号可安全重试', async () => {
+    const f = fixture(), usage = ledger();
+    const send = f.client.sendWatch;
+    const request = f.client.request;
+    let blockAsk = true;
+    f.client.sendWatch = async (name, ...args) => {
+      if (name === 'GuildAidAskRequest' && blockAsk) throw Object.assign(new Error('未发送发布'), { notSent: true });
+      return send(name, ...args);
+    };
+    const askOptions = { target: 0, askEnabled: true, askItemId: '橡胶圈', askTarget: 1 };
+    const firstAsk = await run(f, usage, askOptions);
+    assert.equal(firstAsk.pending, undefined); assert.equal(usage.snapshot().uncertain, 0);
+    blockAsk = false;
+    assert.equal((await run(f, usage, askOptions)).published, 1);
+    readyClaim(f);
+    let blockClaim = true;
+    f.client.request = async (name, ...args) => {
+      if (name === 'GotMyGuildAidRequest' && blockClaim) throw Object.assign(new Error('未发送领取'), { notSent: true });
+      return request(name, ...args);
+    };
+    const firstClaim = await run(f, usage, { target: 0 });
+    assert.equal(firstClaim.pending, undefined); assert.equal(usage.snapshot().uncertain, 0);
+    blockClaim = false;
+    assert.equal((await run(f, usage, { target: 0 })).received, 1);
     assert.equal(usage.snapshot().uncertain, 0);
     assert.equal(f.state.writes.filter(row => row.name === 'GuildAidAskRequest').length, 1);
+    assert.equal(f.state.writes.filter(row => row.name === 'GotMyGuildAidRequest').length, 1);
   });
 
-  await test('发布请求明确未发送释放防重，回读未发送继续保留防重', async () => {
-    for (const stage of ['write', 'read']) {
-      const f = fixture(), usage = ledger(), original = f.client.sendWatch;
-      let blocked = true;
-      f.client.sendWatch = async (name, ...args) => {
-        if (stage === 'write' && blocked) throw Object.assign(new Error('未发送发布'), { notSent: true });
-        return original(name, ...args);
-      };
-      f.state.onRead = name => {
-        if (stage === 'read' && blocked && f.state.writes.length) throw Object.assign(new Error('未发送回读'), { notSent: true, request: name });
-      };
-      const options = { target: 0, askEnabled: true, askItemId: '橡胶圈', askTarget: 1 };
-      assert.equal((await run(f, usage, options)).pending, stage === 'read');
-      assert.equal(usage.snapshot().uncertain, stage === 'read' ? 1 : 0);
-      blocked = false;
-      await run(f, usage, options);
-      assert.equal(usage.snapshot().uncertain, 0);
-      assert.equal(f.state.writes.filter(row => row.name === 'GuildAidAskRequest').length, 1);
-    }
-  });
-
-  await test('领取明确未发送可重试，领取后的回读失败保留记录', async () => {
-    for (const stage of ['write', 'read']) {
-      const f = fixture(), usage = ledger(), original = f.client.sendWatch;
-      readyClaim(f);
-      let blocked = true;
-      f.client.sendWatch = async (name, ...args) => {
-        if (stage === 'write' && blocked) throw Object.assign(new Error('未发送领取'), { notSent: true });
-        return original(name, ...args);
-      };
-      f.state.onRead = name => {
-        if (stage === 'read' && blocked && name === 'MyGuildAidRequest' && f.state.writes.length) {
-          throw Object.assign(new Error('未发送回读'), { notSent: true, request: name });
-        }
-      };
-      assert.equal((await run(f, usage, { target: 0 })).pending, stage === 'read');
-      assert.equal(usage.snapshot().uncertain, stage === 'read' ? 1 : 0);
-      blocked = false;
-      await run(f, usage, { target: 0 });
-      assert.equal(usage.snapshot().uncertain, 0);
-      assert.equal(f.state.writes.filter(row => row.name === 'GotMyGuildAidRequest').length, 1);
-    }
-  });
-
-  await test('领取丢回包时停止后续赠送，重建客户端仍保持防重', async () => {
+  await test('领取结果未知时停止后续赠送，重建客户端仍保持防重', async () => {
     const f = fixture(), usage = ledger();
     readyClaim(f);
     f.state.failure = 'claimUnknown';
@@ -204,15 +208,14 @@ try {
     assert.equal(usage.snapshot().uncertain, 0);
   });
 
-  await test('预留后暂停取消尚未发出的赠送', async () => {
+  await test('预留后暂停会取消尚未发出的赠送', async () => {
     const f = fixture(), usage = ledger(), reserve = usage.reserve;
     usage.reserve = (...args) => {
       const ticket = reserve(...args);
       f.client.connected = false;
       return ticket;
     };
-    const result = await run(f, usage, { target: 1 });
-    assert.equal(result.sent, 0);
+    await assert.rejects(run(f, usage, { target: 1 }), /账号、连接或联盟已变化/);
     assert.equal(f.state.writes.length, 0);
     assert.equal(usage.snapshot().uncertain, 0);
     assert.equal(usage.snapshot().counters.guildAidGifts, 0);

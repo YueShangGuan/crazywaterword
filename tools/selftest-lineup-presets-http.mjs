@@ -126,7 +126,7 @@ try {
     assert.deepEqual(legacy.presets, []);
     assert.equal(legacy.revision, 4);
     const imported = importAutomationSettings({ format: 'crazywaterworld-automation', version: 1, settings: old });
-    assert.deepEqual(imported.lineups, { presets: [], mainlinePresetId: '', trialPresets: [] });
+    assert.deepEqual(imported.lineups, { presets: [], mainlinePresetId: '', mainlinePresetIds: [], trialPresets: [] });
     assert.equal(imported.heroes.skill, false);
     const view = ok(await api('lineup-presets'));
     saved = ok(await api('lineup-presets/save', payload(view, { name: '攻速队', formation: target })));
@@ -183,11 +183,19 @@ try {
     assert.deepEqual(ok(await api('lineup-presets')).presets, saved.presets);
   });
 
-  await test('主线与副本绑定持久化，导出只含设置并保留精确海兽编号', async () => {
+  await test('主线与副本绑定持久化，导出剔除角色阵容组且导入不覆盖', async () => {
     saved = ok(await api('lineup-presets/bind', payload(saved, { mainlinePresetId: saved.presets[0].id, trialPresets: [{ raidId: '2', presetId: saved.presets[0].id }] })));
+    // 绑定持久化在账号配置里
+    const view = ok(await api('lineup-presets'));
+    assert.equal(view.mainlinePresetId, saved.presets[0].id);
+    assert.deepEqual(view.trialPresets, [{ raidId: '2', presetIds: [saved.presets[0].id], presetId: saved.presets[0].id }]);
+    // 海兽编号按角色存在，导出的配置文件不携带角色阵容，导入也不覆盖当前账号的阵容组。
     const exported = ok(await api('settings/export'));
-    assert.deepEqual(importAutomationSettings(exported).lineups.presets, saved.presets);
+    assert.deepEqual(importAutomationSettings(exported).lineups, { presets: [], mainlinePresetId: '', mainlinePresetIds: [], trialPresets: [] });
     assert(!JSON.stringify(exported).includes('transactionId'));
+    const imported = ok(await api('settings/validate', { document: exported }));
+    assert.deepEqual(imported.settings.lineups.presets, view.presets);
+    assert.deepEqual(imported.settings.lineups.trialPresets, view.trialPresets);
     assert.equal((await api('lineup-presets/bind', payload(saved, { mainlinePresetId: 'missing', trialPresets: [] }))).status, 400);
     assert.equal((await api('lineup-presets/bind', payload(saved, { mainlinePresetId: '', trialPresets: [{ raidId: '99', presetId: saved.presets[0].id }] }))).status, 400);
   });

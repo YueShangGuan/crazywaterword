@@ -1386,8 +1386,16 @@ export function planWorld(survey, {
       const shortages=desired.filter(row=>!choices.includes(row)).map(row=>name(row.itemId)+'：'+(row.costItem??[]).filter(([id,n])=>recipeFree(row,id)<n).map(([id,n])=>name(id)+'需'+n+'，可用'+recipeFree(row,id)+'，缺'+(n-recipeFree(row,id))).join('；'));
       if(shortages.length)notes.push(buildingName(b)+'原生协同等待原料：'+shortages.join('；'));
       const bFactoryTarget = b.factory.autoProductId;
-      choices.sort((a,b) => recipeRank(a) - recipeRank(b) ||
-        Number(b.itemId === bFactoryTarget) - Number(a.itemId === bFactoryTarget) || (detailedNeeds.get(b.itemId)?.num ?? 0) - (detailedNeeds.get(a.itemId)?.num ?? 0));
+      // A still-demanded downstream unit short of this input borrows the top
+      // rank, so a chained prerequisite is not starved by the incumbent target.
+      // The loan ends once queued or finished units cover the shortage.
+      const feedsWaiting = itemId => (downstream.get(itemId) ?? []).some(child =>
+        (detailedNeeds.get(child.itemId)?.num ?? 0) > 0
+        && (child.costItem ?? []).some(([id, n]) => id === itemId
+          && recipeFree(child, id) + (incoming.get(id) ?? 0) < n));
+      const fedRank = row => feedsWaiting(row.itemId) ? -1 : recipeRank(row);
+      choices.sort((a, other) => fedRank(a) - fedRank(other) ||
+        Number(other.itemId === bFactoryTarget) - Number(a.itemId === bFactoryTarget) || (detailedNeeds.get(other.itemId)?.num ?? 0) - (detailedNeeds.get(a.itemId)?.num ?? 0));
       const best = choices[0];
       // The native target may stay unchanged until the game starts its next batch.
       if (best) for (const [id, n] of best.costItem ?? []) {

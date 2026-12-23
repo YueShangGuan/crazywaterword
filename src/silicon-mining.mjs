@@ -7,6 +7,7 @@ import { registerFleetReservations, isFleetReserved } from './fleet-reservations
 import { pendingPetrol } from './dispatch-preview.mjs';
 import { recordsInWorld } from './fleet-settlement.mjs';
 import { inDailyWindows } from './daily-time-windows.mjs';
+import { siliconTierLabels } from './extended-settings.mjs';
 
 // 硅矿奖励由服务器自动发放；ChipMineRewardRequest 只是读取共享周期次数。
 const integer = (n, min = 0) => Number.isSafeInteger(n) && n >= min;
@@ -173,7 +174,9 @@ export async function readSiliconMining(client, protocol, config, player, { sett
   snapshot.fuel = fuels.length > 1 ? null : fuels.length ? quantity(fuels[0].num) : 0;
   snapshot.petrolCost = rows(config, 'WorldParamCfg').find(row => row.paramName === '采集硅矿消耗汽油')?.paramValue;
   if (!integer(snapshot.fuel) || !integer(snapshot.petrolCost, 1)) { snapshot.reason = '硅矿汽油余额或派遣消耗未确认'; return snapshot; }
-  if (merge.matchMaking || (merge.worldIds.length && merge.executeTs > 0 && (snapshot.checkedAt >= merge.executeTs - 3600 || day(snapshot.checkedAt) === day(merge.executeTs)))) snapshot.reason = '合服匹配或执行期间暂停硅矿派遣';
+  // 与游戏客户端一致：匹配阶段本身不暂停，只在执行前一小时或执行当天停派。
+  if ((merge.matchMaking || (merge.worldIds.length && merge.executeTs > 0))
+    && (snapshot.checkedAt >= merge.executeTs - 3600 || day(snapshot.checkedAt) === day(merge.executeTs))) snapshot.reason = '合服匹配或执行期间暂停硅矿派遣';
   snapshot.buildings = water.building;
   snapshot.fleets = own.fleets.map(fleet => ({ ...fleet, state: fleet.state, durability: fleet.durability, maxDura: fleet.maxDura,
     startGridIdx: fleet.startGridIdx, cityId: fleet.cityId, targetCityId: fleet.targetCityId,
@@ -301,11 +304,36 @@ function miningCandidates(snapshot, policy, settings, state, fleet, used, planne
     a.mine.gridId - b.mine.gridId || a.index - b.index);
   return candidates;
 }
-export function planSiliconMining(snapshot, settings, ledger, client, heldForEvent = () => false) {
+export function planSiliconMining(snapshot, settings, ledger, client, heldForEvent = () => false, dispatchStopped = () => false) {
   const p = settings.silicon, result = { checkedAt: snapshot.checkedAt, dailyRewards: snapshot.dailyRewards, reward: snapshot.reward, actions: [], rows: [], notes: [...snapshot.notes], reason: snapshot.reason };
   if (!p.enabled) { result.reason = '硅矿总开关已关闭'; return result; }
   if (snapshot.reason || !snapshot.reward) return result;
   const state = rewardDay(snapshot, ledger), cap = capReason(snapshot, p), inWindow = inDailyWindows(p.windows, snapshot.checkedAt);
+  // 硅矿兜底：每期按 15 分钟一采估算剩余可采次数。所需次数已不小于
+  // “剩余可用时间 / 15 分钟 × 可参与舰队数”时，说明按常规选择已没有余量，
+  // 需要把空闲的已启用舰队派往设置的中低级矿。尚未触发时不主动占用低级矿。
+  const fallback = (() => {
+    if (!p.fallbackEnabled) return { enabled: false, active: false, rounds: 0 };
+    const remainingSeconds = snapshot.reward.rewardResetTime - snapshot.checkedAt;
+    const availableSeconds = Math.max(0, remainingSeconds - Math.max(0, p.fallbackReserveMinutes ?? 0) * 60);
+    const rounds = Math.floor(availableSeconds / 900);
+    const capable = p.fleets.filter(policy => {
+      if (!policy.enabled) return false;
+      const fleet = snapshot.fleets.find(row => row.buildingId === policy.id);
+      return !!ownSlot(snapshot, policy.id) || idle(fleet)
+        || (fleet?.state === 2 && !fleet.treasureLootUid && !fleet.targetCityId
+          && snapshot.mines.some(mine => !mine.reason && mine.gridId === fleet.targetGridIdx));
+    }).length;
+    const remainingRewards = Math.max(0, snapshot.reward.maxRewardTimes - snapshot.reward.myRewardTimes);
+    const capacity = rounds * capable;
+    return { enabled: true, active: remainingRewards > 0 && rounds > 0 && remainingRewards >= capacity,
+      rounds, capable, capacity, remainingRewards };
+  })();
+  // “未到时间撤回低等矿舰队”：兜底未触发且仍有可用时间时，撤回初等矿舰队并停止向初等矿常规派遣。
+  const retreatLow = fallback.enabled && p.fallbackRetreatLow && !fallback.active && fallback.rounds > 0;
+  // 只蹲最高矿等：按服务器周期已采次数判断，达到阈值后每队只在已选等级的最高一档里找位置。
+  const seniorOnly = p.seniorOnlyAfter > 0 && snapshot.reward.myRewardTimes >= p.seniorOnlyAfter;
+  const tierRank = tier => Object.keys(siliconTierLabels).indexOf(tier);
   const keys = ledger.keyRecords(), used = ledger.snapshot().counters;
   const dispatches = siliconSlotDispatches(snapshot, keys);
   const returningHunts = Object.values(keys).filter(record => record.details?.kind === 'siliconRetreat' && record.details.worldId === snapshot.worldId && record.details.huntTarget);
@@ -318,6 +346,8 @@ export function planSiliconMining(snapshot, settings, ledger, client, heldForEve
   if (cap) result.notes.push(cap);
   for (const policy of p.fleets) {
     const own = ownSlot(snapshot, policy.id), fleet = snapshot.fleets.find(row => row.buildingId === policy.id), row = { id: policy.id, enabled: policy.enabled, reason: '', target: null }; result.rows.push(row);
+    const collapsed = seniorOnly && policy.tiers.length
+      ? { ...policy, tiers: [policy.tiers.reduce((a, b) => tierRank(b) > tierRank(a) ? b : a)] } : policy;
     if (!policy.enabled) { row.reason = '舰队未启用'; continue; }
     if (heldForEvent(policy.id)) { row.reason = '已进入活动提前召回时段，暂停自动占矿'; continue; }
     const retreat = (reason, target = null) => {
@@ -340,24 +370,52 @@ export function planSiliconMining(snapshot, settings, ledger, client, heldForEve
       continue;
     }
     if (own) {
+      if (retreatLow && own.mine.tier === 'BLUE') {
+        retreat('兜底未触发，撤回低等矿舰队');
+        continue;
+      }
+      if (seniorOnly && collapsed.tiers.length === 1 && collapsed.tiers[0] !== own.mine.tier) {
+        retreat('本周期已采' + snapshot.reward.myRewardTimes + '次，只蹲' + siliconTierLabels[collapsed.tiers[0]] + '矿');
+        continue;
+      }
       row.reason = '已在' + own.mine.name + '采集';
       if (policy.huntEnabled && policy.huntRetreat === 'afterReward') retreat('采一次矿后撤回');
       else if (policy.huntEnabled && policy.huntRetreat === 'onTarget') {
         const readiness = fleetReadinessReason(snapshot, policy, fleet) || huntReservationReason(snapshot, policy, own, settings, keys, client);
         if (readiness) { row.reason += '；' + readiness; continue; }
         if (availableFuel < snapshot.petrolCost) { row.reason += '；追杀汽油不足，继续采集'; continue; }
-        const target = miningCandidates(snapshot, policy, settings, state, fleet, used, plannedAttacks, targetHeld, true)[0];
+        const target = miningCandidates(snapshot, collapsed, settings, state, fleet, used, plannedAttacks, targetHeld, true)[0];
         if (target) retreat('发现名单目标' + target.opponent.nickname + '，先撤回再核对攻打', target);
         else row.reason += '；未发现符合限制的追杀目标';
       }
       continue;
     }
+    if (dispatchStopped(policy.id)) { row.reason = '已进入活动提前停止派遣时段，暂停自动占矿'; continue; }
     row.reason = fleetReason(snapshot, policy, settings, ledger, client);
     if (row.reason) continue;
     if (availableFuel < snapshot.petrolCost) { row.reason = '汽油不足'; continue; }
-    const pursuit = siliconPursuitActive(snapshot, policy, settings), candidates = miningCandidates(snapshot, policy, settings, state, fleet, used, plannedAttacks, targetHeld);
+    if (fallback.active) {
+      // 兜底模式按设置顺序逐队寻找所选等级的空位，只占空位，不抢占也不追杀。
+      let target = null;
+      for (const tier of p.fallbackTiers) {
+        const fallbackPolicy = { ...collapsed, tiers: [tier], emptyOnly: true, huntEnabled: false, pursuit: false, dailyAttackLimit: 0 };
+        const candidates = miningCandidates(snapshot, fallbackPolicy, settings, state, fleet, used, plannedAttacks, targetHeld);
+        if (candidates.length) { target = candidates[0]; break; }
+      }
+      if (!target) { row.reason = '硅矿兜底：所选等级当前没有可用空位'; continue; }
+      const action = { kind: 'siliconDispatch', request: 'ChipMineSendFleetRequest', body: { gridId: target.mine.gridId, index: target.index, fleetId: policy.id },
+        buildingId: policy.id, gridId: target.mine.gridId, index: target.index, color: target.mine.color, opponent: null, pursuit: false, fallback: true,
+        cost: snapshot.petrolCost, costs: [{ id: '汽油', num: snapshot.petrolCost }], label: policy.id + '兜底采集' + target.mine.name };
+      result.actions.push(action); row.target = { gridId: action.gridId, index: action.index, nickname: null }; row.reason = action.label;
+      availableFuel -= action.cost;
+      continue;
+    }
+    const normal = retreatLow && collapsed.tiers.includes('BLUE')
+      ? { ...collapsed, tiers: collapsed.tiers.filter(tier => tier !== 'BLUE') } : collapsed;
+    const pursuit = siliconPursuitActive(snapshot, policy, settings), candidates = miningCandidates(snapshot, normal, settings, state, fleet, used, plannedAttacks, targetHeld);
     const target = candidates[0];
-    if (!target) { row.reason = pursuit ? '追击时段：没有已击败且在游戏黑名单中的合规目标，保持待命' : policy.huntEnabled ? '没有符合限制的追杀名单目标或空位，保持待命' : '当前没有符合矿级、安全名单、战力及次数限制的位置'; continue; }
+    const waiting = seniorOnly && normal.tiers.length === 1 ? '本周期已采' + snapshot.reward.myRewardTimes + '次，只蹲' + siliconTierLabels[normal.tiers[0]] + '矿；' : '';
+    if (!target) { row.reason = pursuit ? '追击时段：没有已击败且在游戏黑名单中的合规目标，保持待命' : policy.huntEnabled ? '没有符合限制的追杀名单目标或空位，保持待命' : waiting + '当前没有符合矿级、安全名单、战力及次数限制的位置'; continue; }
     const action = { kind: 'siliconDispatch', request: 'ChipMineSendFleetRequest', body: { gridId: target.mine.gridId, index: target.index, fleetId: policy.id },
       buildingId: policy.id, gridId: target.mine.gridId, index: target.index, color: target.mine.color, opponent: target.opponent, pursuit,
       cost: snapshot.petrolCost, costs: [{ id: '汽油', num: snapshot.petrolCost }], label: policy.id + (target.opponent ? policy.huntEnabled ? '追杀' + target.opponent.nickname + '，抢占' : '抢占' : '采集') + target.mine.name };
@@ -503,7 +561,7 @@ async function sendAndCheck(client, protocol, player, options, snapshot, step, c
     const manual = options.manualShortcut === true && ['siliconDispatch', 'siliconRetreat'].includes(step.kind);
     const eventRecall = step.kind === 'siliconRetreat' && !!step.recallSource && options.recallCurrent?.(step.buildingId);
     return enabled() && client.connected !== false && identity(player) === who && getSettings() === settings && day(now(client)) === today && (manual || eventRecall || settings.silicon.enabled && policy?.enabled && !step.recallSource)
-      && (step.kind !== 'siliconDispatch' || manual || !options.heldForEvent?.(step.buildingId))
+      && (step.kind !== 'siliconDispatch' || manual || (!options.heldForEvent?.(step.buildingId) && !options.dispatchStopped?.(step.buildingId)))
       && (step.kind !== 'siliconRepair' || policy.autoRepair && !options.heldForEvent?.(step.buildingId))
       && (step.kind !== 'siliconSpeed' || policy[step.mode + 'SpeedUp'] && settings.resources.allowDiamonds &&
         step.beforeEnd - now(client) > policy[step.mode + 'TargetSeconds']);
@@ -644,9 +702,15 @@ export async function runSiliconShortcut(client, protocol, config, player, previ
 
 export function siliconRecallOpensAt(policy, start) {
   // 按货轮刷新时刻判断是否参加，允许提前窗口从参与时段之前开始。
-  return policy?.enabled && policy.recallSilicon && policy.fleetIds?.length &&
+  return policy?.enabled && policy.recallSilicon && policy.recallFleetIds?.length &&
     integer(policy.recallLeadMinutes, 1) && integer(start, 1) && inDailyWindows(policy.windows, start)
     ? start - policy.recallLeadMinutes * 60 : null;
+}
+
+export function siliconStopDispatchOpensAt(policy, start) {
+  return policy?.recallSilicon && policy.recallFleetIds?.length &&
+    integer(policy.stopDispatchLeadMinutes, 1) && integer(start, 1) && inDailyWindows(policy.windows, start)
+    ? start - policy.stopDispatchLeadMinutes * 60 : null;
 }
 
 function eventRecallStep(snapshot, settings, ledger, client, own, id, source) {
@@ -661,7 +725,7 @@ export async function previewSiliconEventRecall(client, protocol, config, player
     result.notes.push('将在活动开始前 ' + p.recallLeadMinutes + ' 分钟检查所选舰队的硅矿占用');
     return result;
   }
-  const ids = p.fleetIds.filter(id => fleets.some(f => f.buildingId === id && isMiningSilicon(f)));
+  const ids = p.recallFleetIds.filter(id => fleets.some(f => f.buildingId === id && isMiningSilicon(f)));
   if (!ids.length) return result;
   const snapshot = await readSiliconMining(client, protocol, config, player, { settings, ledger, resolvePlayerProfiles: false });
   if (snapshot.reason) result.notes.push(snapshot.reason);
@@ -800,7 +864,7 @@ export async function runSiliconMining(client, protocol, config, player, options
       fresh.pendingFuel = pendingPetrol(ledger);
     };
     constrainFuel(snapshot);
-    const plan = planSiliconMining(snapshot, settings, ledger, client, options.heldForEvent);
+    const plan = planSiliconMining(snapshot, settings, ledger, client, options.heldForEvent, options.dispatchStopped);
     for (const proposed of plan.actions) {
       if (!enabled() || who !== identity(player) || client.connected === false) break;
       settings = getSettings(); reserveDispatch(client, 'silicon', [proposed.buildingId]);
@@ -810,7 +874,7 @@ export async function runSiliconMining(client, protocol, config, player, options
         await reconcile(client, protocol, fresh, ledger);
         if (!enabled() || settings !== getSettings() || who !== identity(player)) continue;
         constrainFuel(fresh);
-        const reviewed = planSiliconMining(fresh, settings, ledger, client, options.heldForEvent).actions.find(action => action.kind === proposed.kind && action.buildingId === proposed.buildingId && action.gridId === proposed.gridId && action.index === proposed.index && hash(action.opponent) === hash(proposed.opponent) && hash(action.huntTarget) === hash(proposed.huntTarget));
+        const reviewed = planSiliconMining(fresh, settings, ledger, client, options.heldForEvent, options.dispatchStopped).actions.find(action => action.kind === proposed.kind && action.buildingId === proposed.buildingId && action.gridId === proposed.gridId && action.index === proposed.index && hash(action.opponent) === hash(proposed.opponent) && hash(action.huntTarget) === hash(proposed.huntTarget));
         if (!reviewed) continue;
         const confirmed = await sendAndCheck(client, protocol, player, { ...options, config, enabled, report }, fresh, reviewed);
         if (reviewed.kind === 'siliconDispatch') {

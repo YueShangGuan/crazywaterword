@@ -369,7 +369,7 @@ try {
     await tab('overview');
     assert.equal(await page.locator('#tabs [data-tab="activities"]').getAttribute('aria-label'), '活动');
     assert.equal(await page.locator('#tabs [data-tab="resources"]').getAttribute('aria-label'), '杂项');
-    assert.deepEqual(await page.locator('[data-resource-tab]').allTextContents(), ['联盟', '仓库', '装备与徽章', '礼包兑换', '日常任务', '商店', '赛季预览', '聊天']);
+    assert.deepEqual(await page.locator('[data-resource-tab]').allTextContents(), ['联盟', '仓库', '装备|徽章|补给', '礼包兑换', '日常任务', '商店', '赛季预览', '聊天']);
     assert.equal(await page.locator('#tabs [data-tab="items"]').count(), 0);
     await main('settings');
     await config('base', 'building');
@@ -487,7 +487,7 @@ try {
 
     await cityWar();
     await main('resources');
-    await page.getByRole('button', { name: '装备与徽章', exact: true }).click();
+    await page.getByRole('button', { name: '装备|徽章|补给', exact: true }).click();
     await tab('resources', 'heroes');
     assert.equal(new URL(page.url()).hash, '');
     await main('settings');
@@ -500,7 +500,7 @@ try {
     for (const legacy of [{ tab: 'items', resource: 'guild' }, { tab: 'resources', resource: 'items' }]) {
       await reloadFrom({ consoleView: legacy });
       await tab('resources', 'heroes');
-      const equipment = page.getByRole('region', { name: '装备与徽章', exact: true });
+      const equipment = page.getByRole('region', { name: '装备|徽章|补给', exact: true });
       await equipment.locator('#items-root').getByText('账号已暂停，恢复托管后可查看装备。').waitFor();
       await equipment.getByRole('button', { name: '刷新装备厂' }).waitFor();
     }

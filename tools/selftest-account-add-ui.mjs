@@ -23,7 +23,8 @@ async function settle() {
 
 function fixture() {
   const nodes = new Map();
-  const env = { cleanup: [], deviceReads: 0, captureReads: 0, focus: null, closed: 0 };
+  const env = { cleanup: [], deviceReads: 0, captureReads: 0, focus: null, closed: 0, calls: [], errors: [],
+    prefill: { phone: '13800138000' } };
   env.node = id => {
     if (!nodes.has(id)) {
       const attributes = new Map();
@@ -55,10 +56,18 @@ function fixture() {
   };
   env.clean = async channel => {
     env.cleanup.push(channel);
+    if (channel === 'phone') {
+      for (const id of ['phone-account', 'phone-password', 'phone-number', 'phone-code']) env.node(id).value = '';
+    }
     return env.onClean ? env.onClean(channel) : true;
+  };
+  env.call = async route => {
+    env.calls.push(route);
+    return env.prefill;
   };
   new Function('env', `
     const $ = env.node, document = env.document;
+    const call = env.call, reportError = error => env.errors.push(error);
     const resetAlipayLogin = () => env.clean('alipay');
     const resetPhoneLogin = () => env.clean('phone');
     const resetWechatLogin = () => env.clean('wechat-qr');
@@ -70,6 +79,7 @@ function fixture() {
     ${script}
     env.changed = accountAddChanged;
     env.channel = accountAddChannel;
+    env.openRelogin = openAccountRelogin;
   `)(env);
   env.open = () => env.node('account-add').onclick();
   env.choose = channel => env.node('choose-' + channel).onclick();
@@ -231,6 +241,44 @@ await test('清理函数返回忙碌时不关闭弹窗且保留说明', async ()
   assert.equal(env.channel(), 'douyin');
   assert.equal(env.node('account-add-dialog').open, true);
   assert.match(env.node('account-add-feedback').textContent, /请稍候/);
+});
+
+await test('重新登录沿用渠道选择，APP 默认填入卡片账号的手机号', async () => {
+  const env = fixture();
+  await env.openRelogin('fixture-private-b');
+  assert.equal(env.node('account-add-dialog').open, true);
+  assert.equal(env.node('account-add-title').textContent, '重新登录');
+  assert.equal(env.node('account-add-step').textContent, '选择登录渠道');
+  assert.deepEqual(env.calls, ['/api/accounts/login-prefill?account=fixture-private-b']);
+  env.choose('phone');
+  assert.equal(env.node('account-add-title').textContent, 'APP 账号登录');
+  assert.equal(env.node('phone-account').value, '13800138000');
+  assert.equal(env.node('phone-number').value, '13800138000');
+  env.changed('phone', 'saved');
+  assert.equal(env.node('account-add-step').textContent, '重新登录完成');
+  assert.equal(await env.click('done'), true);
+  assert.equal(env.node('account-add-dialog').open, false);
+  assert.equal(env.node('account-add-title').textContent, '添加账号');
+});
+
+await test('重新登录返回渠道仍保留目标，没有手机号记录时不预填', async () => {
+  const env = fixture();
+  await env.openRelogin('fixture-private-b');
+  env.choose('phone');
+  env.node('phone-account').value = '';
+  env.node('phone-number').value = '';
+  assert.equal(await env.click('back'), true);
+  assert.equal(env.node('account-add-dialog').open, true);
+  assert.equal(env.node('account-add-title').textContent, '重新登录');
+  env.choose('phone');
+  assert.equal(env.node('phone-account').value, '13800138000');
+  assert.equal(await env.click('close'), true);
+  env.prefill = { phone: null };
+  await env.openRelogin('fixture-private-c');
+  env.choose('phone');
+  assert.equal(env.node('phone-account').value, '');
+  assert.equal(env.node('phone-number').value, '');
+  assert.equal(env.node('account-add-title').textContent, 'APP 账号登录');
 });
 
 await test('Escape沿用清理路径，继续添加也先清理上一渠道', async () => {

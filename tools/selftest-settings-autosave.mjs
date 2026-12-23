@@ -10,11 +10,13 @@ const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-settings-autosave-')
 const script = fs.readFileSync(new URL('../src/settings-ui.js', import.meta.url), 'utf8');
 const pageSource = fs.readFileSync(new URL('../src/page.mjs', import.meta.url), 'utf8');
 const renderLoopSource = pageSource.slice(pageSource.indexOf('function renderLoop('), pageSource.indexOf('let loopReads = 0;'));
-const section = (from, to) => {
-  const start = script.indexOf(from), end = script.indexOf(to, start);
+const section = (from, to) => sectionOf(script, from, to);
+const sectionOf = (source, from, to) => {
+  const start = source.indexOf(from), end = source.indexOf(to, start);
   assert(start >= 0 && end > start, from);
-  return script.slice(start, end);
+  return source.slice(start, end);
 };
+const lineupScript = fs.readFileSync(new URL('../src/lineup-editor.js', import.meta.url), 'utf8');
 const sources = [
   section('// 游戏配置编辑器', 'function configGet('),
   section('function configGet(', 'function configRevealTab('),
@@ -59,6 +61,7 @@ function fixture({ catalog = {} } = {}) {
         return { settings, document: exportAutomationSettings(settings) };
       }
       if (route === '/api/loop') return { controls: [] };
+      if (route === '/api/usage/recovery') return { items: [], total: 0, day: '' };
       assert(['/api/settings','/api/settings?fleets=1'].includes(route));
       if (!payload) { const data = view(account); await env.onGet?.(); return data; }
       env.inFlight++; env.maxInFlight = Math.max(env.maxInFlight, env.inFlight);
@@ -185,7 +188,7 @@ await test('配置丢失或损坏首次载入关闭默认值，恢复警告持�
     assert.equal(f.posts()[0].payload.recoveryToken, recoveryToken); assert.equal(f.editor.data.recoveryToken, null);
     assert.equal(f.node('config-message').hidden, true);
     assert.equal(f.view('a').settings.factory.enabled, false);
-    assert(f.env.calls.every(call => ['/api/settings', '/api/settings?fleets=1', '/api/loop'].includes(call.route)), '保存不会调用启动接口');
+    assert(f.env.calls.every(call => ['/api/settings', '/api/settings?fleets=1', '/api/loop', '/api/usage/recovery'].includes(call.route)), '保存不会调用启动接口');
   }
 });
 
@@ -950,28 +953,59 @@ await test('攻守目标控件独立显示、校验和自动保存，刷新及�
 function lineupPickerFixture(f, { boss = false } = {}) {
   const node = (tag, className = '', textContent = '') => ({
     tag, className, textContent, children: [], attributes: {}, dataset: {}, value: '', disabled: false,
+    get firstElementChild() { return this.children[0]; },
     append(...items) { this.children.push(...items); },
     setAttribute(key, value) { this.attributes[key] = value; },
+    getAttribute(key) { return this.attributes[key]; },
   });
   const viewed = [];
-  const render = newStateFunction('configEditor', 'configGet', 'configSet', 'el', 'configButton', 'openSavedLineupViewer', `
+  const render = newStateFunction('configEditor', 'configGet', 'configSet', 'el', 'configButton', 'openSavedLineupViewer',
+    'clear', 'RECOMMEND_LINEUP_ID', 'savedLineupState', `
     const current = configEditor.owner;
+    ${sectionOf(lineupScript, 'function lineupRolePets(', 'function configuredLineupId(')}
+    ${sectionOf(lineupScript, 'function createLineupPicker(', 'function createLineupPreviewButton(')}
     ${section('function configLineupPicker(', 'function configRenderUsage(')}
     return configLineupPicker;
   `)(f.editor, key => key.split('.').reduce((value, part) => value[part], f.editor.draft), f.set, node,
     (text, onclick) => Object.assign(node('button', '', text), { onclick }),
-    (account, id) => viewed.push({ account, id }));
+    (account, id) => viewed.push({ account, id }),
+    element => { element.children = []; return element; }, 'recommend', () => ({}));
   const fields = boss ? f.groups.find(group => group.id === 'worldBoss').fields.filter(field => field.kind === 'fleetLineups')
     : f.groups.find(group => group.id === 'progression').fields.filter(field => field.key.startsWith('lineups.'));
   if (!boss) {
-    assert.deepEqual(fields.map(field => field.key), ['lineups.mainlinePresetId', 'lineups.trialPresets']);
+    assert.deepEqual(fields.map(field => field.key), ['lineups.mainlinePresetIds', 'lineups.trialPresets']);
     assert.deepEqual(fields.map(field => field.parent), ['progression.mainline', 'progression.trials']);
   }
   const roots = fields.map(field => render(field, 'config-field-' + field.key.replaceAll('.', '-')));
   const controls = roots.flatMap(root => root.children.flatMap(row => row.children));
   const select = binding => controls.find(control => control.dataset.lineupBinding === binding);
   const button = binding => controls.find(control => control.dataset.lineupView === binding);
-  return { roots, select, button, viewed, choose(binding, id) { const control = select(binding); control.value = id; control.onchange(); } };
+  // 主线/副本控件是真实多选组件：勾选面板里对应名称的复选框完成选择。
+  const choosePicker = (binding, name) => {
+    const picker = select(binding);
+    const inputs = () => picker.children.at(-1).firstElementChild.children.map(row => row.children[0]);
+    for (let guard = 0;; guard++) {
+      const input = inputs().find(input => input.checked && input.getAttribute('aria-label') !== name && input.getAttribute('aria-label') !== '使用游戏当前阵容');
+      if (!input) break;
+      assert(guard < 20, '多选面板取消勾选未收敛');
+      input.checked = false; input.onchange();
+    }
+    if (name !== '使用游戏当前阵容') {
+      const input = inputs().find(input => input.getAttribute('aria-label') === name);
+      assert(input, '多选面板缺少选项 ' + name);
+      input.checked = true; input.onchange();
+    }
+  };
+  return { roots, select, button, viewed,
+    mainlineLabels: () => select('mainline').children.at(-1).firstElementChild.children.map(row => row.children[1].textContent),
+    choose(binding, id) {
+      if (binding === 'mainline' || binding.startsWith('trial:')) {
+        choosePicker(binding, id === '' ? '使用游戏当前阵容' : id === 'recommend' ? '极限闯关阵容'
+          : f.editor.draft.lineups.presets.find(preset => preset.id === id)?.name ?? id);
+        return;
+      }
+      const control = select(binding); control.value = id; control.onchange();
+    } };
 }
 
 const lineupPresets = [
@@ -1015,18 +1049,23 @@ await test('试炼每行一个副本和阵容选择，合并自动保存保留�
   assert.equal(controls.select('mainline').children[0].textContent, '使用游戏当前阵容');
   assert.equal(controls.button('mainline').disabled, true);
   controls.button('mainline').onclick();
+  // 极限闯关阵容是独占哨兵值：选择后摘要显示哨兵名，不落「已删除的阵容」兜底。
+  controls.choose('mainline', 'recommend');
+  assert.deepEqual(controls.select('mainline').lineupIds(), ['recommend']);
+  assert.equal(controls.select('mainline').children[0].textContent, '极限闯关阵容');
+  controls.choose('mainline', '');
+  assert.equal(controls.select('mainline').children[0].textContent, '使用游戏当前阵容');
   assert.deepEqual(controls.viewed, []);
   const rows = controls.roots[1].children;
   assert.equal(rows.length, lineupCatalog.trialRaids.length);
   for (const [index, raid] of lineupCatalog.trialRaids.entries()) {
-    const [label, select] = rows[index].children;
-    assert.deepEqual(rows[index].children.map(node => node.tag), ['label', 'select']);
-    assert.equal(label.textContent, raid.label);
-    assert.equal(label.htmlFor, select.id);
-    assert.equal(select.dataset.lineupBinding, 'trial:' + raid.value);
+    const [picker, view] = rows[index].children;
+    assert.deepEqual(rows[index].children.map(node => node.tag), ['details', 'button']);
+    assert.equal(picker.dataset.lineupBinding, 'trial:' + raid.value);
+    assert.equal(view.dataset.lineupView, 'trial:' + raid.value);
   }
-  assert.equal(controls.select('trial:2').value, 'second');
-  assert.equal(controls.select('trial:3').value, 'first');
+  assert.deepEqual(controls.select('trial:2').lineupIds(), ['second']);
+  assert.deepEqual(controls.select('trial:3').lineupIds(), ['first']);
   controls.choose('mainline', 'first');
   controls.choose('trial:1', 'second');
   controls.choose('trial:2', '');
@@ -1040,19 +1079,19 @@ await test('试炼每行一个副本和阵容选择，合并自动保存保留�
   assert.equal(saved.factory.keepStock, 123);
   assert.deepEqual(saved.lineups.presets, lineupPresets);
   assert.equal(saved.lineups.mainlinePresetId, 'first');
-  assert.deepEqual(saved.lineups.trialPresets, [{ raidId: '3', presetId: 'first' }, { raidId: '1', presetId: 'second' }]);
-  assert(f.env.calls.every(call => ['/api/settings','/api/settings?fleets=1', '/api/loop'].includes(call.route)));
+  assert.deepEqual(saved.lineups.trialPresets, [{ raidId: '3', presetIds: ['first'], presetId: 'first' }, { raidId: '1', presetIds: ['second'], presetId: 'second' }]);
+  assert(f.env.calls.every(call => ['/api/settings','/api/settings?fleets=1', '/api/loop', '/api/usage/recovery'].includes(call.route)));
   await f.load(true);
   controls = lineupPickerFixture(f);
-  assert.equal(controls.select('mainline').value, 'first');
-  assert.equal(controls.select('trial:1').value, 'second');
-  assert.equal(controls.select('trial:2').value, '');
+  assert.deepEqual(controls.select('mainline').lineupIds(), ['first']);
+  assert.deepEqual(controls.select('trial:1').lineupIds(), ['second']);
+  assert.deepEqual(controls.select('trial:2').lineupIds(), []);
   assert.equal(await f.mayChange('b'), true);
   f.change('b'); await f.load();
   controls = lineupPickerFixture(f);
-  assert.equal(controls.select('mainline').children.length, 1);
+  assert.equal(controls.select('mainline').children[0].textContent, '使用游戏当前阵容');
   assert.equal(controls.button('mainline').disabled, true);
-  assert.equal(controls.select('trial:1').children.length, 1);
+  assert.equal(controls.select('trial:1').children[0].textContent, '使用游戏当前阵容');
   assert.deepEqual(f.editor.draft.lineups.presets, []);
 });
 
@@ -1070,11 +1109,13 @@ await test('阵容选择与在途普通设置共用串行保存，外部管理�
   assert.equal(f.posts().length, 2); assert.equal(f.env.maxInFlight, 1);
   assert.equal(f.view('a').settings.factory.keepStock, 124);
   assert.equal(f.view('a').settings.lineups.mainlinePresetId, 'second');
-  assert.deepEqual(f.view('a').settings.lineups.trialPresets, [{ raidId: '2', presetId: 'first' }]);
+  assert.deepEqual(f.view('a').settings.lineups.trialPresets, [{ raidId: '2', presetIds: ['first'], presetId: 'first' }]);
   const managed = f.view('a'); managed.settings.lineups.presets[0].name = '管理页改名';
   saveAutomationSettings('a', managed.settings, { file: f.file, revision: managed.revision });
   await f.load();
-  assert.equal(lineupPickerFixture(f).select('mainline').children[1].textContent, '管理页改名');
+  const renamed = lineupPickerFixture(f);
+  assert(renamed.mainlineLabels().includes('管理页改名'));
+  assert.deepEqual(renamed.select('mainline').lineupIds(), ['second']);
   f.set('lineups.mainlinePresetId', 'first');
   const newer = f.view('a'); newer.settings.lineups.presets[1].name = '另一页改名';
   saveAutomationSettings('a', newer.settings, { file: f.file, revision: newer.revision });
@@ -1091,7 +1132,7 @@ await test('配置曾打开后经真实管理保存流程新增、改名和删�
   let controls;
   f.env.onRender = () => { controls = lineupPickerFixture(f); };
   await f.load();
-  assert.equal(controls.select('mainline').children.length, 1);
+  assert.equal(controls.select('mainline').children[0].textContent, '使用游戏当前阵容');
   const managerSource = fs.readFileSync(new URL('../src/lineup-editor.js', import.meta.url), 'utf8');
   const managerSection = (from, to) => {
     const start = managerSource.indexOf(from), end = managerSource.indexOf(to, start);
@@ -1119,7 +1160,8 @@ await test('配置曾打开后经真实管理保存流程新增、改名和删�
     } else {
       assert(route.endsWith('/delete'));
       settings.lineups.presets = settings.lineups.presets.filter(item => item.id !== payload.id);
-      if (settings.lineups.mainlinePresetId === payload.id) settings.lineups.mainlinePresetId = '';
+      settings.lineups.mainlinePresetIds = (settings.lineups.mainlinePresetIds ?? []).filter(item => item !== payload.id);
+      if (settings.lineups.mainlinePresetId === payload.id) settings.lineups.mainlinePresetId = settings.lineups.mainlinePresetIds[0] ?? '';
       settings.lineups.trialPresets = settings.lineups.trialPresets.filter(item => item.presetId !== payload.id);
     }
     saveAutomationSettings(account, settings, { file: f.file, revision: payload.revision });
@@ -1129,7 +1171,7 @@ await test('配置曾打开后经真实管理保存流程新增、改名和删�
   assert.equal(await f.flush(), true);
   assert(await mutate('a', '/api/lineup-presets/save', { name: '新建队伍', formation: lineupPresets[0].formation }));
   await f.load();
-  assert.deepEqual(controls.select('mainline').children.map(option => option.textContent), ['使用游戏当前阵容', '新建队伍']);
+  assert.deepEqual(controls.mainlineLabels(), ['使用游戏当前阵容', '极限闯关阵容', '新建队伍']);
   controls.choose('mainline', 'managed-1'); controls.choose('trial:1', 'managed-1');
   await f.tick(600);
   assert.equal(f.view('a').settings.lineups.presets[0].name, '新建队伍');
@@ -1139,9 +1181,10 @@ await test('配置曾打开后经真实管理保存流程新增、改名和删�
   assert.equal(await f.flush(), true);
   assert(await mutate('a', '/api/lineup-presets/save', { id: 'managed-1', name: '重命名队伍', formation: lineupPresets[0].formation }));
   await f.load();
-  assert.equal(controls.select('mainline').children[1].textContent, '重命名队伍');
-  assert.equal(controls.select('mainline').value, 'managed-1');
-  assert.equal(controls.select('trial:1').value, 'managed-1');
+  const renamed = lineupPickerFixture(f);
+  assert(renamed.mainlineLabels().includes('重命名队伍'));
+  assert.deepEqual(renamed.select('mainline').lineupIds(), ['managed-1']);
+  assert.deepEqual(controls.select('trial:1').lineupIds(), ['managed-1']);
   f.set('factory.keepStock', 125); await f.tick(600);
   assert.equal(f.view('a').settings.lineups.presets[0].name, '重命名队伍');
 
@@ -1149,13 +1192,14 @@ await test('配置曾打开后经真实管理保存流程新增、改名和删�
   assert.equal(await f.flush(), true);
   assert(await mutate('a', '/api/lineup-presets/delete', { id: 'managed-1' }));
   await f.load();
-  assert.equal(controls.select('mainline').children.length, 1);
-  assert.equal(controls.select('mainline').value, '');
-  assert.equal(controls.select('trial:1').value, '');
+  const cleared = lineupPickerFixture(f);
+  assert.equal(cleared.select('mainline').children[0].textContent, '使用游戏当前阵容');
+  assert.deepEqual(cleared.select('mainline').lineupIds(), []);
+  assert.deepEqual(controls.select('trial:1').lineupIds(), []);
   assert.equal(controls.button('mainline').disabled, true);
-  assert.equal(controls.select('trial:1').children.length, 1);
+  assert.equal(controls.select('trial:1').children[0].textContent, '使用游戏当前阵容');
   f.set('factory.keepStock', 126); await f.tick(600);
-  assert.deepEqual(f.view('a').settings.lineups, { presets: [], mainlinePresetId: '', trialPresets: [] });
+  assert.deepEqual(f.view('a').settings.lineups, { presets: [], mainlinePresetId: '', mainlinePresetIds: [], trialPresets: [] });
   assert.equal(f.view('a').settings.factory.keepStock, 126);
   assert.equal(f.env.maxInFlight, 1);
   assert.equal(f.editor.saveError, null);

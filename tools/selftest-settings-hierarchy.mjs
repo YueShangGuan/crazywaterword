@@ -316,6 +316,8 @@ test('所有显式父项位于同组，字段无重复且依赖无环', () => {
     ['silicon.fleets.0.huntPlayers', 'silicon.fleets.0.huntEnabled'],
     ['antique.targetStar', 'antique.star'],
     ['cityWar.recallLeadMinutes', 'cityWar.recallSilicon'], ['treasure.recallLeadMinutes', 'treasure.recallSilicon'],
+    ['cityWar.stopDispatchLeadMinutes', 'cityWar.recallSilicon'], ['treasure.stopDispatchLeadMinutes', 'treasure.recallSilicon'],
+    ['cityWar.recallFleetIds', 'cityWar.recallSilicon'], ['treasure.recallFleetIds', 'treasure.recallSilicon'],
     ['treasure.chaseNames', 'treasure.chase'], ['treasure.chaseWindows', 'treasure.chase'], ['treasure.chaseSpeedUp', 'treasure.chase'],
     ['treasure.chaseTargetSeconds', 'treasure.chaseSpeedUp'], ['treasure.chaseDailyDiamondLimit', 'treasure.chaseSpeedUp'],
     ['treasure.outboundSpeedUp', 'treasure.marchSpeedUp'], ['treasure.marchTargetSeconds', 'treasure.outboundSpeedUp'],
@@ -444,10 +446,19 @@ test('舰队职责隶属参与舰队，逐队加速合并且维修与派遣省�
   f.renderPage();f.activate('world');f.activateGroup('cityWar');
   const sections=f.env.node('config-group-cityWar').querySelectorAll('.config-field-section');
   const global=f.env.node('config-section-cityWar-targetMode');
-  assert.equal(sections.length,1);assert.equal(global.tagName,'DETAILS');
+  const fallback=f.env.node('config-section-cityWar-fallbackAttackPriority');
+  assert.equal(sections.length,2);assert.equal(global.tagName,'DETAILS');
   assert.equal(global.querySelector('summary').textContent,'全局策略');
   assert.equal(global.open,false);
   assert(!visible(f.widget('cityWar.targetMode').node),'全局策略默认收起');
+  assert.equal(fallback.tagName,'DETAILS');
+  assert.equal(fallback.querySelector('summary').textContent,'兜底策略','兜底策略与全局策略同为独立分区');
+  assert.equal(fallback.open,false);
+  assert(!visible(f.widget('cityWar.fallbackAttackPriority').node),'兜底策略默认收起');
+  assert.equal(f.widget('cityWar.fallbackAttackPriority').spec.label,'进攻目标优先');
+  assert.equal(f.widget('cityWar.fallbackDefencePriority').spec.label,'防守目标优先');
+  assert.equal(f.widget('cityWar.fallbackTargetMode'),undefined,'兜底策略没有目标来源');
+  assert.equal(f.widget('cityWar.fallbackCityRefs'),undefined,'兜底策略不能指定城市');
   global.open=true;global.ontoggle();
   assert(visible(f.widget('cityWar.targetMode').node),'展开后显示全局策略');
   const city=f.env.node('config-group-cityWar');
@@ -581,6 +592,25 @@ test('三支硅矿舰队仅展示去程和回城的加速开关、阈值和预�
       }
     }
   }
+});
+
+test('硅矿兜底开关展开预留时间、未到时间撤回低等矿舰队和等级排序', () => {
+  const f = fixture(), fields = f.groups.find(group => group.id === 'silicon').fields;
+  const names = ['fallbackEnabled', 'fallbackReserveMinutes', 'fallbackRetreatLow', 'fallbackTiers'];
+  const picked = names.map(name => fields.find(field => field.key === 'silicon.' + name));
+  assert(picked.every(Boolean));
+  const tier = picked[3];
+  assert.equal(tier.kind, 'priority');
+  assert.deepEqual(tier.options, [['PURPLE', '中等硅矿'], ['BLUE', '初等硅矿']]);
+  assert.equal(fields.find(field => field.key === 'silicon.fallbackReserveMinutes').unit, '分钟');
+  for (const field of picked.slice(1)) { assert.equal(field.parent, 'silicon.fallbackEnabled'); assert(!field.when(f.editor.draft)); }
+  f.mount(picked);
+  const shown = key => visible(f.widget('silicon.' + key).node);
+  assert(shown('fallbackEnabled')); assert(!shown('fallbackReserveMinutes')); assert(!shown('fallbackRetreatLow')); assert(!shown('fallbackTiers'));
+  f.set('silicon.fallbackEnabled', true); f.expand('silicon.fallbackEnabled');
+  assert(shown('fallbackReserveMinutes')); assert(shown('fallbackRetreatLow')); assert(shown('fallbackTiers'));
+  f.set('silicon.fallbackEnabled', false);
+  assert(!shown('fallbackReserveMinutes')); assert(!shown('fallbackRetreatLow')); assert(!shown('fallbackTiers'));
 });
 
 test('巨轮去程和回城分别控制秒数与每日预算', () => {

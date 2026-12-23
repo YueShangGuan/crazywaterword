@@ -152,6 +152,14 @@ test('未知协议消息名称保留在网页正文和终端，原始错误仍�
   assert.doesNotMatch(formatted, /Unknown message type/);
 });
 
+test('登录时间戳过期提示到账号页重新登录，原始错误保留供诊断', () => {
+  const original = '连接游戏失败：login rejected: result=2 timestamp expired';
+  const translated = describeLogError(original);
+  assert.equal(translated.message, '连接游戏失败：登录凭证已过期，请在账号卡片点击「重新登录」');
+  assert.equal(translated.detail, original);
+  assert.match(describeLogError('login rejected: result=1 maintenance').message, /维护中/);
+});
+
 test('空正文和无效时间不会使日志输出抛错', () => {
   assert.equal(formatConsoleLog({ ...entry, message: null }), prefix());
   assert.equal(formatConsoleLog({ ...entry, t: 'invalid' }), '[--:--:--] [account-] [挂机] [信息] 自动挂机开始');

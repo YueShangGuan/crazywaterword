@@ -55,3 +55,7 @@
 签到、活跃和礼包使用的子类型也可能出现在其他节日，因此必须核对原实现支持的联动名称或专用子活动标识，不能只凭通用子类型恢复酆都配置。活动代码自身的窗口和领取条件检查继续生效。若未来游戏更换活动身份或子活动类型，只需更新集中映射并验证，无需重建实现或迁移用户配置。
 
 离线回归：`selftest-activity-availability.mjs`、`selftest-activity-config-ui.mjs`、`selftest-activity-config-http.mjs`。
+
+## 2026-12-21 双旦活动
+
+`doubleDanSign`、`doubleDanActive`、`doubleDanDeal`、`doubleDanKoi`、`doubleDanParty`、`doubleDanWish` 是独立于酆都联动任务的新开关，只在服务器 `SCAllActivity.festivalActivities` 下发 `type=双旦活动` 且对应子活动（11、6、20、31、10 的 instanceId=1）仍处于有效窗口时执行。`doubleDanPlant` 走同一活动的 `limitTimeItem` 中 `item="2026双旦活动"` 的窗口（客户端 `isFestivalOpen` 含结束边界），不看子活动类型。它们没有被列入下线清单，也不复用旧联动任务的通用子类型身份规则，避免普通节日与酆都配置互相恢复。离线回归：`selftest-double-dan.mjs`、`selftest-activity-availability.mjs`。

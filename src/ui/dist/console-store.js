@@ -101,7 +101,8 @@ var CWConsoleState = (() => {
                 ...accountsById[row.id],
                 status: { ...row.status ?? {} },
                 ...Object.hasOwn(row, "lastSeen") ? { lastSeen: row.lastSeen } : {},
-                ...Object.hasOwn(row, "label") ? { label: row.label } : {}
+                ...Object.hasOwn(row, "label") ? { label: row.label } : {},
+                ...Object.hasOwn(row, "reloginRequired") ? { reloginRequired: row.reloginRequired } : {}
               };
             }
             return { accountsById };

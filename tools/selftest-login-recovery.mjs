@@ -298,6 +298,40 @@ try {
     } finally { await f.close(); }
   });
 
+  await test('持续挂机被顶号后开始挂机立即手动重连，不论是否开启自动重连', async () => {
+    for (const reconnectEnabled of [true, false]) {
+      const f = await fixture({ delay: 3000 });
+      try {
+        await f.configure({ reconnectEnabled, maxRetries: 3 });
+        await f.api('loop/start', { rounds: 0, everySeconds: 3600 });
+        await waitFor(() => f.session().loop.completed === 1, '首轮完成');
+        drop(f.session().client);
+        let deadline;
+        if (reconnectEnabled) {
+          await waitFor(() => f.session().loginRecovery?.status === 'waiting', '等待自动重连');
+          assert.equal(f.session().loop.running, true, '等待自动重连时挂机循环仍在');
+          deadline = f.session().loginRecovery.nextAttemptAt;
+        } else {
+          await waitFor(() => !f.session().loop.running, '关闭自动重连时顶号后挂机停止');
+          assert.equal(f.session().loginRecovery?.status, 'disabled');
+        }
+        assert.equal(f.state.logins, 1);
+        const completedBefore = f.session().loop.completed;
+        const result = await f.api('accounts/pause', { paused: false, start: true });
+        assert.equal(result.loginBlocked, false);
+        assert.equal(result.paused, false);
+        assert.equal(result.looping, true);
+        await waitFor(() => f.session().client?.connected && f.session().loginRecovery === null, '手动重连成功');
+        assert.equal(f.state.logins, 2, '开始挂机立即发起一次手动登录');
+        if (reconnectEnabled) assert.ok(f.state.loginTimes[1] < deadline, '不等待原自动重连截止时间');
+        assert.equal(f.session().loginBlocked, false);
+        assert.equal(f.session().loop.running, true);
+        await waitFor(() => f.session().loop.completed >= (reconnectEnabled ? completedBefore + 1 : 1),
+          '手动重连后继续挂机');
+      } finally { await f.close(); }
+    }
+  });
+
   await test('真实秒数等待中延长间隔，从原等待起点重算截止时间', async () => {
     const f = await fixture({ realTime: true });
     try {

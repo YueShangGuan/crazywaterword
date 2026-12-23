@@ -32,7 +32,7 @@ try {
   assert.equal(homelandRequests.length, 0);
   console.log('通过：家园独立标签、页面和重复标题移除，挂机配置入口保持可用');
 
-  for (const key of ['enabled', 'submitOrders', 'useSupplies', 'tech', 'upgrade']) {
+  for (const key of ['enabled', 'submitOrders', 'limitedOrders', 'useSupplies', 'tech', 'upgrade']) {
     const toggle = settings.locator('#config-field-homeland-' + key);
     assert.equal(await toggle.getAttribute('aria-checked'), 'false');
     const [saved] = await Promise.all([
@@ -42,6 +42,14 @@ try {
     assert.equal(saved.status(), 200); await ready();
     assert.equal((await h.api('settings')).data.settings.homeland[key], true);
   }
+  const reserve = settings.locator('#config-field-homeland-reserveStamina');
+  assert.equal(await reserve.inputValue(), '0');
+  const [reserveSaved] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings' && response.request().method() === 'POST'),
+    reserve.fill('37'),
+  ]);
+  assert.equal(reserveSaved.status(), 200); await ready();
+  assert.equal((await h.api('settings')).data.settings.homeland.reserveStamina, 37);
   for (const key of ['mergeOrders', 'produceOrders', 'buildProducers', 'takeWarehouse', 'warehouseBuffer', 'keepStamina', 'dailyStaminaLimit',
     'keepCoins', 'dailyCoinLimit', 'targetTech', 'targetLevel'])
     assert.equal(await settings.locator('#config-field-homeland-' + key).count(), 0);

@@ -75,7 +75,7 @@ export function rememberActivityCatalog(account, activities, now) {
 
 // This display cache contains only server-published activity windows. It never
 // supplies the live festival/weekly data used to authorize game operations.
-export const activityCatalogPushNames = new Set(['SCAllActivity', 'SCHeroRaidOpen', 'SCGuildShipActivity', 'SCNewbieActivityUpdate',
+export const activityCatalogPushNames = new Set(['SCAllActivity', 'SCTradeOpen', 'SCHeroRaidOpen', 'SCGuildShipActivity', 'SCNewbieActivityUpdate',
   'WeekInfoResponse', 'SCMagicOceanActivity']);
 
 export function rememberActivityPush(client, name, body) {

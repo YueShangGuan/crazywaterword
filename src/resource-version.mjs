@@ -61,7 +61,9 @@ export function readWechatResourceBootstrap(options) {
     const resourcesVersion = settings.assets?.bundleVers?.resources;
     if (settings.assets?.server !== WECHAT_RESOURCE_SERVER || !token(resourcesVersion))
       throw new Error('最新微信游戏包的资源服务器或 resources 版本不支持');
-    return { resourcesVersion };
+    return { resourcesVersion,
+      embeddedResources: Array.isArray(settings.assets.remoteBundles)
+        && !settings.assets.remoteBundles.includes('resources') };
   });
   const appletDirectory = path.resolve(packageDirectory, '../../..');
   return {
@@ -69,6 +71,10 @@ export function readWechatResourceBootstrap(options) {
     server: WECHAT_RESOURCE_SERVER,
     indexUrl: WECHAT_RESOURCE_SERVER + 'remote/resources/config.' + metadata.resourcesVersion + '.json',
     cacheDirectory: path.join(appletDirectory, 'local', APPID, 'usr', 'gamecaches'),
+    packageFile: file,
+    // v80 起 resources 不再是远端分包，appConfig 直接打进 __APP__.wxapkg；
+    // 旧包和未声明 remoteBundles 的离线夹具仍走远端缓存发现。
+    embeddedResources: metadata.embeddedResources,
   };
 }
 
@@ -86,7 +92,7 @@ function decodeUuid(value) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
 }
 
-export function resourceAppConfigUrl(index) {
+function appConfigLocation(index) {
   const entries = Object.entries(index?.paths ?? {}).filter(([, row]) => Array.isArray(row)
     && row[0] === 'appConfig' && index.types?.[row[1]] === 'cc.JsonAsset');
   if (entries.length !== 1 || !/^\d+$/.test(entries[0][0])) throw new Error('resources 清单缺少唯一的 appConfig');
@@ -104,6 +110,11 @@ export function resourceAppConfigUrl(index) {
     for (let i = 0; i < versions.length; i += 2) if (versions[i] === key) { hash = versions[i + 1]; break; }
   }
   if (!token(key) || !token(hash)) throw new Error('appConfig 导入路径无效');
+  return { key, hash };
+}
+
+export function resourceAppConfigUrl(index) {
+  const { key, hash } = appConfigLocation(index);
   return WECHAT_RESOURCE_SERVER + 'remote/resources/import/' + key.slice(0, 2) + '/' + key + '.' + hash + '.json';
 }
 
@@ -148,18 +159,37 @@ function cachedVersion(bootstrap) {
   }
 }
 
+function embeddedVersion(bootstrap) {
+  if (!bootstrap.packageFile) throw new Error('最新微信游戏包缺少 resources/appConfig');
+  const { data } = decrypt(APPID, fs.readFileSync(bootstrap.packageFile));
+  const files = inspectArchive(data).files;
+  const indexPath = 'assets/resources/config.' + bootstrap.resourcesVersion + '.json';
+  const indexEntry = files.find(item => item.relativePath === indexPath);
+  if (!indexEntry) throw new Error('最新微信游戏包缺少内嵌 resources 清单');
+  const index = JSON.parse(data.toString('utf8', indexEntry.off, indexEntry.off + indexEntry.size));
+  const { key, hash } = appConfigLocation(index);
+  const assetPath = 'assets/resources/import/' + key.slice(0, 2) + '/' + key + '.' + hash + '.json';
+  const asset = files.find(item => item.relativePath === assetPath);
+  if (!asset) throw new Error('最新微信游戏包缺少内嵌 appConfig');
+  const raw = JSON.parse(data.toString('utf8', asset.off, asset.off + asset.size));
+  return { appVersion: parseResourceAppVersion(raw), source: 'wechat-package-embedded',
+    packageVersion: bootstrap.packageVersion, resourcesVersion: bootstrap.resourcesVersion };
+}
+
 export function discoverResourceVersion(options) {
   const bootstrap = readWechatResourceBootstrap(options);
-  return bootstrap ? cachedVersion(bootstrap) : null;
+  if (!bootstrap) return null;
+  return bootstrap.embeddedResources ? embeddedVersion(bootstrap) : cachedVersion(bootstrap);
 }
 
 export async function resolveResourceVersion({ fetchJson, ...options } = {}) {
   const bootstrap = readWechatResourceBootstrap(options);
   if (!bootstrap) return null;
   let cached, cacheError;
-  try { cached = cachedVersion(bootstrap); }
+  try { cached = bootstrap.embeddedResources ? embeddedVersion(bootstrap) : cachedVersion(bootstrap); }
   catch (error) { cacheError = error; }
   if (cached) return cached;
+  if (bootstrap.embeddedResources) throw cacheError ?? new Error('最新微信游戏包缺少内嵌 appConfig');
   // Only cache failures may recover remotely. The verified latest package above
   // still controls both URLs; a corrupt newest package never selects an old one.
   if (typeof fetchJson !== 'function') throw cacheError ?? new Error('最新微信游戏包的版本资源尚未缓存，需要下载 resources/appConfig');

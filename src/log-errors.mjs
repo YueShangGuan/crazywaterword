@@ -53,6 +53,7 @@ export function describeLogError(message, context) {
     })
     .replace(/\bserver prompt:\s*([^\n]+)/g, (_, reason) => explainPrompt(reason.trim(), context))
     .replace(/\blogin rejected: result=(\d+)([^\n]*)/g, (_, code, reason) => {
+      if (code === '2' && /timestamp\s*expired/i.test(reason)) return '登录凭证已过期，请在账号卡片点击「重新登录」';
       const label = code === '1' ? '游戏服务器维护中，暂时无法登录' : '游戏服务器拒绝登录（结果码 ' + code + '）';
       return /[\u4e00-\u9fff]/.test(reason) ? label + '：' + reason.trim() : label;
     })

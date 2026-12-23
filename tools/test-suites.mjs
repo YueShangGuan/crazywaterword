@@ -21,7 +21,7 @@ const config = [
   'tools/selftest-resource-updater.mjs',
   'tools/selftest-protocol-dropin.mjs',
   'tools/selftest-protocol-updates.mjs',
-  'tools/selftest-protocol-v77.mjs',
+  'tools/selftest-protocol-v80.mjs',
   'tools/selftest-protocol-refresh-http.mjs',
   'tools/selftest-settings-runtime.mjs',
   'tools/selftest-unified-action-migration.mjs',
@@ -32,6 +32,7 @@ const config = [
 
 const wechatNative = [
   'tools/selftest-wechat-qr.mjs',
+  'tools/selftest-wechat-device.mjs',
   'tools/selftest-wechat-mmtls.mjs',
   'tools/selftest-wechat-code.mjs',
   'tools/selftest-wechat-login.mjs',
@@ -68,6 +69,7 @@ const lineups = [
   'tools/selftest-saved-lineups.mjs',
   'tools/selftest-lineup-runtime.mjs',
   'tools/selftest-lineup-challenges.mjs',
+  'tools/selftest-stage-recommend.mjs',
   'tools/selftest-lineup-presets-http.mjs',
   'tools/selftest-lineup-editor-ui.mjs',
   'tools/selftest-lineup-lifecycle-http.mjs',
@@ -102,6 +104,7 @@ const core = [
   'tools/selftest-merchant-settings-http.mjs',
   'tools/selftest-guild-ship-settings-http.mjs',
   'tools/selftest-activity-automation.mjs',
+  'tools/selftest-double-dan.mjs',
   ...weeklyActivity,
   'tools/selftest-activity-catalog.mjs',
   'tools/selftest-activity-availability.mjs',
@@ -133,6 +136,7 @@ const core = [
   'tools/selftest-account-capture-ui.mjs',
   'tools/selftest-account-add-ui.mjs',
   'tools/selftest-connection-loss.mjs',
+  'tools/selftest-notify.mjs',
   'tools/selftest-console-recovery.mjs',
   'tools/selftest-login-recovery.mjs',
   'tools/selftest-auto-start.mjs',
@@ -150,6 +154,7 @@ const core = [
 const progression = [
   'tools/selftest-homeland.mjs',
   'tools/selftest-homeland-async.mjs',
+  'tools/selftest-homeland-limited.mjs',
   'tools/selftest-homeland-supplies.mjs',
   'tools/selftest-homeland-merge.mjs',
   'tools/selftest-homeland-buffer.mjs',
@@ -160,6 +165,7 @@ const progression = [
   'tools/selftest-equipment-automation.mjs',
   'tools/selftest-items.mjs',
   'tools/selftest-items-http.mjs',
+  'tools/selftest-supplies.mjs',
   'tools/selftest-radar.mjs',
   'tools/selftest-radar-idle-repair.mjs',
   'tools/selftest-order-reservations.mjs',
@@ -225,6 +231,7 @@ const extra = [
   'tools/selftest-season-preview.mjs',
   'tools/selftest-season-merit.mjs',
   'tools/selftest-side-rewards.mjs',
+  'tools/selftest-online-gift.mjs',
   'tools/selftest-claim-cleanup.mjs',
   'tools/selftest-console-performance.mjs',
   'tools/selftest-console-comments.mjs',
@@ -319,6 +326,8 @@ const resourceFields = [
 const regression = [
   ...accounts,
   'tools/selftest-storage-transactions.mjs',
+  'tools/selftest-ledger-recovery.mjs',
+  'tools/selftest-ledger-recovery-http.mjs',
   'tools/selftest-settings-version.mjs',
   'tools/selftest-settings-recovery.mjs',
   'tools/selftest-settings-recovery-http.mjs',
@@ -342,7 +351,7 @@ const regression = [
 ];
 
 export const suites = {
-  homeland: ['tools/selftest-homeland.mjs', 'tools/selftest-homeland-async.mjs', 'tools/selftest-homeland-supplies.mjs', 'tools/selftest-homeland-merge.mjs', 'tools/selftest-homeland-buffer.mjs', 'tools/selftest-homeland-search.mjs', 'tools/selftest-homeland-production.mjs', 'tools/selftest-homeland-board.mjs', 'tools/selftest-homeland-http.mjs'],
+  homeland: ['tools/selftest-homeland.mjs', 'tools/selftest-homeland-async.mjs', 'tools/selftest-homeland-limited.mjs', 'tools/selftest-homeland-supplies.mjs', 'tools/selftest-homeland-merge.mjs', 'tools/selftest-homeland-buffer.mjs', 'tools/selftest-homeland-search.mjs', 'tools/selftest-homeland-production.mjs', 'tools/selftest-homeland-board.mjs', 'tools/selftest-homeland-http.mjs'],
   accounts,
   macos,
   'world-boss': worldBoss,
@@ -384,6 +393,8 @@ export const browserTests = {
   'wechat-native': 'tools/selftest-wechat-login-browser.mjs',
   'lineups': 'tools/selftest-lineup-editor-browser.mjs',
   'client': 'tools/selftest-react-client-browser.mjs',
+  'notify': 'tools/selftest-notify-browser.mjs',
   'weekly-activity': 'tools/selftest-weekly-activity-browser.mjs',
   'dispatch-order': 'tools/selftest-dispatch-order-browser.mjs',
+  'ledger-recovery': 'tools/selftest-ledger-recovery-browser.mjs',
 };

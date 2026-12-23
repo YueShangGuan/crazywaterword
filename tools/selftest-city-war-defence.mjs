@@ -80,14 +80,16 @@ await check('跟随全局的舰队实时采用全局目标，独立舰队保持�
   assert.deepEqual((await plan(f, settings)).actions.map(step => step.cityId), [2, 2]);
   settings.cityWar.cityRefs = ['1:3'];
   let snapshot = await read(f, settings), preview = planCityWar(snapshot, settings);
-  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.cityId]), [['2远征船', 2]]);
-  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['2远征船'], '无有效全局进攻目标时只释放跟随全局的舰队');
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, true], ['2远征船', 'attack', 2, false],
+  ]);
+  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['1远征船', '2远征船'], '原策略没有有效目标时由兜底继续参与城战');
   settings.cityWar.fleetStrategies['1远征船'].strategyMode = 'custom';
   snapshot = await read(f, settings); preview = planCityWar(snapshot, settings);
   assert.deepEqual(preview.actions.map(step => step.cityId), [4, 2], '恢复之前独立选择的城市，不以当前全局值覆盖缓存');
   assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['1远征船', '2远征船']);
   settings.cityWar.fleetStrategies['1远征船'].strategyMode = 'global';
-  assert.deepEqual((await plan(f, settings)).actions.map(step => step.buildingId), ['2远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.fallback]), [['1远征船', true], ['2远征船', false]]);
   assert.deepEqual(settings.cityWar.fleetStrategies['1远征船'].cityRefs, ['1:4']);
 });
 
@@ -192,9 +194,11 @@ await check('每队目标名单单独约束预留，无效场景或职责不符�
     '2远征船': independentStrategy({ targetMode: 'selected', cityRefs: ['1:4'] }),
   };
   const snapshot = await read(f, settings), preview = planCityWar(snapshot, settings);
-  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.cityId]), [['2远征船', 4]]);
-  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['2远征船']);
-  assert.deepEqual(preview.reservedFleetIds, ['2远征船']);
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.cityId, step.fallback]), [
+    ['1远征船', 2, true], ['2远征船', 4, false],
+  ]);
+  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['1远征船', '2远征船']);
+  assert.deepEqual(preview.reservedFleetIds, ['1远征船', '2远征船']);
 });
 
 await check('同为防守的两队使用各自防守城市，切回进攻保留每队自己的进攻设置', async () => {
@@ -293,7 +297,7 @@ await check('零汽油防守可在超过旧出征上限后继续派遣并计数'
   assert.equal(usage.snapshot().counters.cityWarDispatches, 2);
 });
 
-await check('防守只认当前受宣战且仍属本盟的城市，不接管其他联盟防守', async () => {
+await check('失守或失去宣战的己城不再防守，改为兜底进攻仍有效的联盟目标', async () => {
   for (const change of [
     f => { f.state.cities.find(city => city.id === 3).guildIdx = 9; },
     f => { f.state.war.declarations = f.state.war.declarations.filter(row => row.cityId !== 3); },
@@ -301,20 +305,80 @@ await check('防守只认当前受宣战且仍属本盟的城市，不接管其�
     f => { f.state.war.declarations.find(row => row.cityId === 3).attackGuildIdx = 7; },
   ]) {
     const { f, settings } = defenceFixture(); onlyDefence(settings); change(f);
-    assert.equal((await plan(f, settings)).actions.length, 0);
-    assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), []);
-    await run(f, settings); assert.equal(f.client.writes.length, 0);
+    const preview = await plan(f, settings);
+    assert.deepEqual(preview.actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [['2远征船', 'attack', 2, true]]);
+    assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['2远征船']);
+    await run(f, settings);
+    assert.deepEqual(f.client.writes.map(write => [write.name, write.body.cityId]), [['MoveFleetsToCityRequest', 2]]);
   }
 });
 
-await check('只有防守目标时仅预留防守队，只有进攻目标时仅预留进攻队', async () => {
+await check('只有防守目标时攻守两队都转防守，只有进攻目标时都转进攻', async () => {
   const { f, settings } = defenceFixture();
   f.state.war.declarations = f.state.war.declarations.filter(row => row.cityId === 3);
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['2远征船']);
-  assert.deepEqual((await plan(f, settings)).actions.map(step => step.buildingId), ['2远征船']);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船', '2远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'defence', 3, true], ['2远征船', 'defence', 3, false],
+  ]);
   f.state.war.declarations = [{ attackGuildIdx: 7, defenceGuildIdx: 8, cityId: 2 }];
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船']);
-  assert.deepEqual((await plan(f, settings)).actions.map(step => step.buildingId), ['1远征船']);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船', '2远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, false], ['2远征船', 'attack', 2, true],
+  ]);
+});
+
+await check('兜底改攻或改守时分别使用兜底优先策略，原策略的排序不会带入兜底', async () => {
+  const attack = multipleTargetsFixture();
+  attack.settings.cityWar.defenceFleetIds = [];
+  attack.settings.cityWar.fleetStrategies = {
+    '1远征船': independentStrategy({ targetMode: 'selected', cityRefs: ['2:1'] }),
+    '2远征船': independentStrategy({ targetMode: 'selected', cityRefs: ['2:1'] }),
+  };
+  attack.f.state.war.assembleCityId = 4;
+  attack.settings.cityWar.fallbackAttackPriority = 'original';
+  let preview = await plan(attack.f, attack.settings);
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.cityId, step.role, step.fallback]),
+    [['1远征船', 4, 'attack', true], ['2远征船', 4, 'attack', true]], '兜底进攻按集结顺序优先联盟集结城');
+  attack.settings.cityWar.fallbackAttackPriority = 'fewestAllied';
+  preview = await plan(attack.f, attack.settings);
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.cityId]), [['1远征船', 2], ['2远征船', 2]], '兜底进攻按队数与距离选择');
+
+  const defence = multipleTargetsFixture();
+  defence.settings.cityWar.fleetStrategies = {
+    '1远征船': independentStrategy({ targetMode: 'selected', cityRefs: ['2:1'] }),
+    '2远征船': independentStrategy({ defenceTargetMode: 'selected', defenceCityRefs: ['2:1'] }),
+  };
+  defence.f.state.war.assembleCityId = 2;
+  defence.f.state.cities.find(city => city.id === 3).defenceFleetNum = 10;
+  defence.f.state.cities.find(city => city.id === 5).defenceFleetNum = 0;
+  defence.settings.cityWar.fallbackDefencePriority = 'original';
+  preview = await plan(defence.f, defence.settings);
+  assert.equal(preview.actions.find(step => step.buildingId === '2远征船')?.cityId, 3, '兜底防守按距离顺序');
+  defence.settings.cityWar.fallbackDefencePriority = 'fewestAllied';
+  preview = await plan(defence.f, defence.settings);
+  assert.equal(preview.actions.find(step => step.buildingId === '2远征船')?.cityId, 5, '兜底防守按队数与距离选择');
+});
+
+await check('指定目标被攻下后仍按兜底继续城战，只有完全没有目标才释放给其他任务', async () => {
+  const { f, settings } = multipleTargetsFixture();
+  settings.cityWar.defenceFleetIds = [];
+  settings.cityWar.targetMode = 'selected'; settings.cityWar.cityRefs = ['1:4'];
+  f.state.cities.find(city => city.id === 4).guildIdx = 7;
+  let snapshot = await read(f, settings), preview = planCityWar(snapshot, settings);
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, true], ['2远征船', 'attack', 2, true],
+  ], '指定城市失效但还有其他进攻目标时仍继续进攻');
+  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['1远征船', '2远征船']);
+  f.state.war.declarations = f.state.war.declarations.filter(row => [3, 5].includes(row.cityId));
+  snapshot = await read(f, settings); preview = planCityWar(snapshot, settings);
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'defence', 3, true], ['2远征船', 'defence', 3, true],
+  ], '没有进攻目标时全部进攻队转为防守');
+  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['1远征船', '2远征船']);
+  f.state.war.declarations = [];
+  snapshot = await read(f, settings);
+  assert.equal(planCityWar(snapshot, settings).actions.length, 0);
+  assert.deepEqual(cityWarReservedFleets(snapshot, settings), [], '进攻和防守目标都没有时才空闲');
 });
 
 await check('多联盟围攻时防守目标去重，按守方队列和右侧非NPC战斗人数计数', async () => {
@@ -347,17 +411,23 @@ await check('守军身份与己盟不符时跳过人数优先选点，不把未�
   assert.equal((await plan(f, settings)).actions.length, 0);
 });
 
-await check('指定城市仍按各队职责过滤，不能把防守队派向所选敌城', async () => {
+await check('指定城市只在原策略范围内生效，防守队不会按名单去打敌城而会按兜底改守', async () => {
   const { f, settings } = defenceFixture();
   settings.cityWar.targetMode = settings.cityWar.defenceTargetMode = 'selected';
   settings.cityWar.cityRefs = settings.cityWar.defenceCityRefs = ['1:2'];
-  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.cityId]), [['1远征船', 2]]);
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, false], ['2远征船', 'defence', 3, true],
+  ]);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船', '2远征船']);
   settings.cityWar.cityRefs = settings.cityWar.defenceCityRefs = ['1:3'];
-  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.cityId]), [['2远征船', 3]]);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, true], ['2远征船', 'defence', 3, false],
+  ]);
   settings.cityWar.cityRefs = settings.cityWar.defenceCityRefs = ['2:3'];
-  assert.equal((await plan(f, settings)).actions.length, 0);
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), []);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, true], ['2远征船', 'defence', 3, true],
+  ]);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船', '2远征船']);
 });
 
 await check('进攻和防守使用各自指定名单，预览与实际派遣一致', async () => {
@@ -414,22 +484,31 @@ await check('人数未知按各自攻守优先策略处理并继续预留对应�
   assert.deepEqual(preview.reservedFleetIds, ['1远征船', '2远征船']);
 });
 
-await check('每侧指定范围无有效目标时仅释放该侧舰队预留', async () => {
+await check('每侧指定范围无有效目标时按兜底继续参与，完全没有进攻和防守目标才释放舰队预留', async () => {
   const { f, settings } = defenceFixture();
   Object.assign(settings.cityWar, { targetMode: 'selected', cityRefs: ['1:2'],
     defenceTargetMode: 'selected', defenceCityRefs: ['1:2'] });
-  assert.deepEqual((await plan(f, settings)).reservedFleetIds, ['1远征船']);
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, false], ['2远征船', 'defence', 3, true],
+  ]);
+  assert.deepEqual((await plan(f, settings)).reservedFleetIds, ['1远征船', '2远征船']);
   settings.cityWar.cityRefs = ['1:3'];
   settings.cityWar.defenceCityRefs = ['1:3'];
-  assert.deepEqual((await plan(f, settings)).reservedFleetIds, ['2远征船']);
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['2远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, true], ['2远征船', 'defence', 3, false],
+  ]);
+  assert.deepEqual((await plan(f, settings)).reservedFleetIds, ['1远征船', '2远征船']);
   settings.cityWar.defenceCityRefs = [];
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 2, true], ['2远征船', 'defence', 3, true],
+  ]);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船', '2远征船']);
+  f.state.war.declarations = [];
   assert.equal((await plan(f, settings)).actions.length, 0);
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), []);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), [], '进攻和防守目标都没有时释放舰队给其他任务');
 });
 
-await check('攻守城市易主并反向宣战后仍受各自名单约束', async () => {
+await check('攻守城市易主并反向宣战后兜底改用联盟有效目标，不沿用旧名单职责', async () => {
   const { f, settings } = defenceFixture();
   Object.assign(settings.cityWar, { targetMode: 'selected', cityRefs: ['1:2'],
     defenceTargetMode: 'selected', defenceCityRefs: ['1:3'] });
@@ -441,11 +520,13 @@ await check('攻守城市易主并反向宣战后仍受各自名单约束', asyn
   ];
   const snapshot = await read(f, settings), preview = planCityWar(snapshot, settings);
   assert.deepEqual(snapshot.targets.map(target => [target.id, target.role]), [[2, 'defence'], [3, 'attack']]);
-  assert.equal(preview.actions.length, 0);
-  assert.deepEqual(preview.reservedFleetIds, []);
-  assert.deepEqual(cityWarReservedFleets(snapshot, settings), []);
+  assert.deepEqual(preview.actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 3, true], ['2远征船', 'defence', 2, true],
+  ]);
+  assert.deepEqual(preview.reservedFleetIds, ['1远征船', '2远征船']);
+  assert.deepEqual(cityWarReservedFleets(snapshot, settings), ['1远征船', '2远征船']);
   await run(f, settings);
-  assert.equal(f.client.writes.length, 0);
+  assert.equal(f.client.writes.length, 2);
 });
 
 await check('缺少独立防守字段的旧对象继续使用原共享来源名单及优先策略', async () => {
@@ -458,7 +539,10 @@ await check('缺少独立防守字段的旧对象继续使用原共享来源名�
   settings.cityWar.targetPriority = 'fewestAllied';
   assert.deepEqual((await plan(f, settings)).actions.map(step => [step.role, step.cityId]), [['attack', 2], ['defence', 3]]);
   settings.cityWar.cityRefs = ['1:4'];
-  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船']);
+  assert.deepEqual(cityWarReservedFleets(await read(f, settings), settings), ['1远征船', '2远征船']);
+  assert.deepEqual((await plan(f, settings)).actions.map(step => [step.buildingId, step.role, step.cityId, step.fallback]), [
+    ['1远征船', 'attack', 4, false], ['2远征船', 'defence', 3, true],
+  ]);
 });
 
 await check('防守选城使用守方队列，进攻人数不影响防守队选点', async () => {
@@ -538,7 +622,7 @@ await check('开战前不动委任，开战后先关防守队，出现受攻己�
   await run(f, settings, usage);
   assert.deepEqual(f.client.writes, []);
   f.state.war.startTime = start;
-  f.state.war.declarations = declarations.filter(row => row.cityId !== 3);
+  f.state.war.declarations = [];
   await run(f, settings, usage);
   assert.deepEqual(f.client.writes, [{ name: 'SetFleetAutoFightRequest', body: { buildingIds: ['2远征船'], isOn: false } }]);
   f.state.war.declarations = declarations;

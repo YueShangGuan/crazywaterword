@@ -1,7 +1,7 @@
 import { worldNumber } from './world-name.mjs';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { ACCOUNTS_PATH, accountFromCredential, loadStore, loginProfiles, matchingProfile, refreshProfileLogin, worldProfileId } from './accounts.mjs';
+import { ACCOUNTS_PATH, accountFromCredential, loadStore, loginProfiles, matchingProfile, normalizePhone, refreshProfileLogin, worldProfileId } from './accounts.mjs';
 import { accountKey } from './usage-ledger.mjs';
 import { atomicJson, readJson, withFileLock } from './json-store.mjs';
 import { exportAutomationSettings, importAutomationSettings, loadAutomationSettings,
@@ -14,9 +14,11 @@ const plain = value => value !== null && typeof value === 'object' && !Array.isA
 // Only portable account data belongs in a backup; runtime recovery and hosting
 // flags remain local, even when the user includes game settings.
 function portableAccount(account) {
+  const phone = normalizePhone(account.phone);
   return structuredClone({ ...Object.fromEntries(['id', 'label', 'url', 'login', 'loginFrameHex',
     'source', 'capturedAt', 'addedAt', 'lastSeen'].map(key => [key, account[key] ?? null])),
-    ...(account.roleId ? { roleId: account.roleId } : {}) });
+    ...(account.roleId ? { roleId: account.roleId } : {}),
+    ...(phone ? { phone } : {}) });
 }
 
 function savedSettings(account) {
@@ -68,7 +70,9 @@ export function parseAccountBackup(document) {
     if (typeof row.url !== 'string' || !['ws:', 'wss:'].includes(url.protocol)) fail('游戏网关必须是 ws 或 wss 地址');
     if (row.label != null && typeof row.label !== 'string') fail('账号备注必须是文本');
     if (row.loginFrameHex != null && (typeof row.loginFrameHex !== 'string' || !/^(?:[0-9a-f]{2})+$/i.test(row.loginFrameHex))) fail('登录帧必须是完整的十六进制字节');
+    if (row.phone != null && !normalizePhone(row.phone)) fail('APP 手机号格式无效');
     const account = accountFromCredential(row, { label: row.label ?? null });
+    if (row.phone != null) account.phone = normalizePhone(row.phone);
     if (row.roleId != null) {
       if (typeof row.roleId !== 'string' || !/^[1-9]\d{0,18}$/.test(row.roleId)) fail('角色编号无效');
       account.roleId = row.roleId;

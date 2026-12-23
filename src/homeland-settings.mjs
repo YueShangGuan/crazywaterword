@@ -1,5 +1,6 @@
 export const HOMELAND_DEFAULTS = {
   enabled: false, freeStamina: false, freeBox: false, submitOrders: false,
+  reserveStamina: 0, limitedOrders: false,
   useSupplies: false, unlockFloors: false, clean: false, tech: false, upgrade: false,
   checkEverySeconds: 300,
 };
@@ -13,6 +14,9 @@ export const HOMELAND_ACTIONS = {
   tech: '升级家园科技', upgrade: '升级家园',
 };
 export const homelandEnabled = settings => settings?.loop?.world === true && settings?.homeland?.enabled === true;
+
+export const homelandReserveAllows = (pref, stamina, cost) => Number(cost) <= 0
+  || Number(stamina) - Number(cost) >= Math.max(0, Number(pref?.reserveStamina) || 0);
 
 export function homelandActionEnabled(pref, action) {
   if (action.forSupply) return pref.useSupplies === true;

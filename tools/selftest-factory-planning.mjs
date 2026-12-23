@@ -769,6 +769,58 @@ test('原生自动生产保持原目标，仅明确开启协同才允许切换',
   assert.deepEqual(f.plan().actions.map(step => step.request), ['SetFactoryAutoProduceRequest']);
 });
 
+test('原生协同目标让位给阻塞下游的前置物料，链式缺口逐轮向上游贯通', () => {
+  const f = fixture();
+  const recipe = (buildType, itemId, costItem, produceTime) => ({ buildType, itemId, costItem, unlockLevel: 1, produceTime });
+  f.config.tables.BuildingProduceCfg.data = [recipe('成品厂', '成品A', [['半成品B', 1]], 60),
+    recipe('加工厂', '半成品B', [['基础C', 1]], 10), recipe('加工厂', '高级G', [['木材', 1]], 60),
+    recipe('材料厂', '基础C', [['木材', 1]], 1), recipe('材料厂', '无用D', [['木材', 1]], 1)];
+  const native = (buildingId, type, autoProductId) => ({ buildingId, type, level: 1, product: [],
+    factory: { factoryQ: [], finishedProducts: [], autoProductId } });
+  const finish = native('1成品厂', '成品厂', '成品A');
+  const process = native('1加工厂', '加工厂', '高级G');
+  const material = native('1材料厂', '材料厂', '无用D');
+  f.survey.factories = f.survey.buildings = [finish, process, material];
+  f.survey.autoProduceForever = true;
+  Object.assign(f.settings.factory, { demandFirst: true, cooperateNative: true, keepStock: 0, demandPriority: ['merchant'] });
+  f.survey.weekOrder = new Map([['成品A', 3], ['无用D', 5], ['高级G', 5]]);
+  const retargets = () => f.plan().actions.filter(step => step.request === 'SetFactoryAutoProduceRequest')
+    .map(step => [step.body.buildingId, step.body.productId]);
+  assert.deepEqual(retargets(), [['1材料厂', '基础C']], '同级保持原目标的规则不再卡死阻塞成品A的前置C');
+  material.factory.autoProductId = '基础C';
+  material.factory.factoryQ = [{ idx: 1, productId: '基础C', finishTime: 150 }];
+  f.stock.set('基础C', 1);
+  assert.deepEqual(retargets(), [['1加工厂', '半成品B']], '基础C可领后，让位给仍缺料的半成品B');
+  process.factory.autoProductId = '半成品B';
+  process.factory.factoryQ = [{ idx: 1, productId: '半成品B', finishTime: 160 }];
+  f.stock.set('半成品B', 1);
+  assert.deepEqual(retargets(), [['1材料厂', '无用D']], '当前波次的C缺口已被库存和在途覆盖，让位结束回到同级原目标');
+});
+
+test('更高优先级来源占用原生工厂时，阻塞链条的前置物料借道排产，缺口被在途覆盖后回落', () => {
+  const f = fixture();
+  const recipe = (buildType, itemId, costItem, produceTime) => ({ buildType, itemId, costItem, unlockLevel: 1, produceTime });
+  f.config.tables.BuildingProduceCfg.data = [recipe('成品厂', '成品A', [['半成品B', 1]], 60),
+    recipe('加工厂', '半成品B', [['基础C', 1]], 10), recipe('材料厂', '基础C', [['木材', 1]], 1),
+    recipe('材料厂', '无用D', [['木材', 1]], 1)];
+  const native = (buildingId, type, autoProductId) => ({ buildingId, type, level: 1, product: [],
+    factory: { factoryQ: [], finishedProducts: [], autoProductId } });
+  const finish = native('1成品厂', '成品厂', '成品A');
+  const process = native('1加工厂', '加工厂', '半成品B');
+  const material = native('1材料厂', '材料厂', '无用D');
+  f.survey.factories = f.survey.buildings = [finish, process, material];
+  f.survey.autoProduceForever = true;
+  Object.assign(f.settings.factory, { demandFirst: true, cooperateNative: true, keepStock: 0, demandPriority: ['cargo', 'merchant'] });
+  f.survey.cargoOrder = new Map([['无用D', 5]]);
+  f.survey.weekOrder = new Map([['成品A', 3]]);
+  const retargets = () => f.plan().actions.filter(step => step.request === 'SetFactoryAutoProduceRequest')
+    .map(step => [step.body.buildingId, step.body.productId]);
+  assert.deepEqual(retargets(), [['1材料厂', '基础C']], '贸易港的无用D优先级更高，但缺料链条的前置C借道排产');
+  material.factory.autoProductId = '基础C';
+  material.factory.factoryQ = [{ idx: 1, productId: '基础C', finishTime: 150 }];
+  assert.deepEqual(retargets(), [['1材料厂', '无用D']], '在途基础C覆盖当前缺口后借道结束，回到更高优先级目标');
+});
+
 test('探宝与货船争用氧气瓶时，普通和原生工厂按优先级分配现货', () => {
   for (const native of [false, true]) {
     const f = fixture();

@@ -14,7 +14,24 @@ export function guildMutualFixture(shared=null, { protocol = actualProtocol ??= 
   const reward={reward:{asset:[{type:1,id:'联盟币',num:1}]}};
   const reject=(name,message)=>Object.assign(new Error(message),{prompt:{prompt:1},request:name});
   const encode=(name,value)=>protocol[name].decode(protocol[name].encode(value).finish());
-  function peerReturn(){const pending=state.own.find(r=>r.reqItemId==='橡胶圈'&&!r.helper&&r.endTime>now);if(pending&&state.peerStock>0){state.peerStock--;pending.helper={playerId:friend,nickname:'同名盟友'};return true;}return false;}
+  const push=(name,body)=>client.emit('message',{seq:0,name,body});
+  function claimReward(){
+    if(state.failure==='claimUnknown')throw new Error('模拟领取结果未知');
+    const claimed=state.own.filter(row=>row.helper);
+    for(const row of claimed)state.stock[row.reqItemId]=(state.stock[row.reqItemId]??0)+1;
+    state.own=state.own.filter(row=>!row.helper);state.peak=Math.max(state.peak,state.stock.橡胶圈??0);
+    return {reward:{asset:claimed.map(row=>({type:0,id:row.reqItemId,num:1}))}};
+  }
+  function peerReturn(){
+    const pending=state.own.find(r=>r.reqItemId==='橡胶圈'&&!r.helper&&r.endTime>now);
+    if(pending&&state.peerStock>0){
+      state.peerStock--;pending.helper={playerId:friend,nickname:'同名盟友'};
+      push('SCGuildAidHelp',{aid:{reqId:pending.reqId,reqItemId:pending.reqItemId,endTime:pending.endTime,helper:{playerId:friend,nickname:'同名盟友'}}});
+      push('SCGuildAidRemove',{reqId:[pending.reqId],type:0});
+      return true;
+    }
+    return false;
+  }
   client.request=async(name,body={},response=name.replace(/Request$/,'Response'))=>{
     if(protocol[name])encode(name,body);state.reads.push(name);await state.onRead?.(name,body);
     let value;
@@ -24,12 +41,17 @@ export function guildMutualFixture(shared=null, { protocol = actualProtocol ??= 
     else if(name==='AllItemRequest')value={items:Object.entries(state.stock).map(([itemId,num])=>({itemId,num}))};
     else if(name==='MyGuildAidRequest')value={aids:state.own.map(row=>({...row,...(row.helper?{helper:{avatar:{},...row.helper}}:{})}))};
     else if(name==='CounterInfoRequest')value={counters:[{type:'DAILY_GUILD_AID',num:state.askUsed,updateTime:now}]};
+    else if(name==='GotMyGuildAidRequest'){
+      state.writes.push({name,body:structuredClone(body)});
+      value=claimReward();
+    }
     else if(name==='GuildAidHelpRequest'){
       const wire=encode(name,body);if(wire.type!==0||wire.reqId.length!==1)throw new Error('必须每次只赠送一条联盟求助');
       const id=exactAutomationId(wire.reqId[0]),row=state.requests.find(r=>r.reqId===id);state.writes.push({name,id,item:row?.reqItemId});await state.onGift?.(id);
       if(state.failure==='giftReject')throw reject(name,'求助已被其他盟友处理');
       if(!row||!(state.stock[row.reqItemId]>=1))throw reject(name,'求助已结束或库存不足');
       state.stock[row.reqItemId]--;state.requests=state.requests.filter(r=>r.reqId!==id);
+      push('SCGuildAidRemove',{reqId:[id],type:0});
       if(row.reqItemId==='橡胶圈'){state.peerStock++;if(state.autoReturn)peerReturn();}
       if(state.failure==='giftUnknown')throw new Error('模拟赠送回包丢失');value=state.failure==='giftEmpty'?{}:reward;
     }else throw new Error('夹具禁止未声明请求：'+name);
@@ -44,9 +66,8 @@ export function guildMutualFixture(shared=null, { protocol = actualProtocol ??= 
       state.peakAsk=Math.max(state.peakAsk??0,state.own.filter(row=>!row.helper).length);
       if(state.failure==='askAcceptedUnknown')throw new Error('模拟已发布但回包未知');
     }else if(name==='GotMyGuildAidRequest'){
-      if(state.failure==='claimUnknown')throw new Error('模拟领取结果未知');
-      for(const row of state.own.filter(r=>r.helper))state.stock[row.reqItemId]=(state.stock[row.reqItemId]??0)+1;
-      state.own=state.own.filter(r=>!r.helper);state.peak=Math.max(state.peak,state.stock.橡胶圈??0);
+      state.writes.push({name,body:structuredClone(body)});
+      claimReward();
     }else throw new Error('夹具禁止未声明写入：'+name);
   };
   return {client,protocol,config,player,state,friend,other,peerReturn};

@@ -98,7 +98,7 @@ async function dispatchRound({ beforeWar = false, unknownCounts = false, opening
 try {
   await check('巨轮和城战按各自服务器时刻提前召回选中矿队，采矿开关关闭也可执行', async () => {
     for (const [source, scenario] of [['treasure','ready'],['cityWar','ready'],['cityWar','firstReward'],
-      ['treasure','rescheduled'], ['cityWar','disabled'], ['treasure','noTime'], ['cityWar','mining']]) {
+      ['treasure','rescheduled'], ['cityWar','disabled'], ['treasure','noTime'], ['cityWar','mining'], ['cityWar','stopDispatch']]) {
       const base = Date.UTC(2026,10,20,3);
       let clock = base;
       Date.now = () => clock;
@@ -116,13 +116,21 @@ try {
         settings.forge.enabled = settings.cityWar.reserveDuringWar = settings.cityWar.autoRepair = false;
         settings.cityWar.enabled = source === 'cityWar';
         settings.treasure.enabled = settings.treasure.autoJoin = source === 'treasure';
-        Object.assign(settings[source], { recallSilicon: scenario !== 'disabled', recallLeadMinutes: 1, checkEverySeconds: 300, fleetIds: ['1远征船'] });
+        Object.assign(settings[source], { recallSilicon: scenario !== 'disabled', recallLeadMinutes: 1, checkEverySeconds: 300, fleetIds: ['1远征船'], recallFleetIds: ['1远征船'] });
         if (scenario === 'mining') {
           settings.silicon.enabled = settings.silicon.fleets[0].enabled = true;
           settings.fleetDispatch.priority = ['silicon','cityWar'];
         }
+        if (scenario === 'stopDispatch') {
+          // 同时启用召回名单内和名单外的舰队，只有名单内舰队停止派遣。
+          settings.silicon.enabled = true;
+          settings.silicon.fleets[0].enabled = settings.silicon.fleets[1].enabled = true;
+          settings.cityWar.recallFleetIds = ['1远征船'];
+          settings.fleetDispatch.priority = ['silicon','cityWar'];
+          settings.cityWar.stopDispatchLeadMinutes = 15;
+        }
         const reward = { myRewardTimes: 1, rewardResetTime: start + 3600, maxRewardTimes: 100 };
-        const positions = f.state.fleets.slice(0,2).map((fleet, index) => {
+        const positions = scenario === 'stopDispatch' ? [] : f.state.fleets.slice(0,2).map((fleet, index) => {
           Object.assign(fleet, { state: 5, curGridIdx: 5000, chipWar: { rewardTs: scenario === 'firstReward' ? start - 45 : start + 900 } });
           return { index, player: { fleetId: fleet.buildingId, avatar: {}, nickname: f.player.nickname, guildIdx: 7, power: 1000, rewardTimes: 1 } };
         });
@@ -144,7 +152,7 @@ try {
           Object.assign(f.state.fleets[0], { state: 2, startGridIdx: 5000, targetGridIdx: 700, targetCityId: 1,
             chipWar: null, moveStartTs: start - 60, moveEndTs: start - 20 });
         };
-        await runLoop(f.client, f.protocol, { config: f.config, player: f.player, rounds: 2, everyMs: 70000,
+        await runLoop(f.client, f.protocol, { config: f.config, player: f.player, rounds: scenario === 'stopDispatch' ? 1 : 2, everyMs: 70000,
           allowMutate: true, getSettings: () => settings, usageLedger: usage, isEnabled: () => false,
           sleep: async ms => { assert(ms > 0); clock += ms;
             if (retreats.length && (scenario === 'mining' || clock - base >= 50000)) {
@@ -153,7 +161,12 @@ try {
             } } });
         const shouldRecall = ['ready','firstReward','mining'].includes(scenario);
         assert.deepEqual(retreats, shouldRecall ? [['1远征船', scenario === 'firstReward' ? 25000 : 10000]] : [], source + scenario);
-        assert.deepEqual(positions.map(p => p.player.fleetId), shouldRecall ? ['2远征船'] : ['1远征船','2远征船']);
+        assert.deepEqual(positions.map(p => p.player.fleetId),
+          scenario === 'stopDispatch' ? [] : shouldRecall ? ['2远征船'] : ['1远征船','2远征船']);
+        if (scenario === 'stopDispatch') {
+          const sent = f.client.writes.filter(write => write.name === 'ChipMineSendFleetRequest').map(write => write.body.fleetId);
+          assert.deepEqual(sent, ['2远征船'], '停止派遣时段只暂停召回/派遣舰队名单中的舰队，名单外舰队仍可自动派遣');
+        }
         assert(!usage.hasKey('silicon-retreat:' + f.player.worldId + ':1'), '开战时已归队的矿队必须解除占用');
       } finally { Date.now = realNow; }
     }
@@ -371,23 +384,25 @@ try {
     assert.deepEqual(plan.reservedFleetIds, ['1远征船', '2远征船']);
   });
 
-  await check('人数未知时只预留有对应职责目标的舰队', async () => {
+  await check('人数未知时防守队也可兜底转攻并继续预留', async () => {
     const f = warForgeFixture(), settings = warForgeSettings();
     settings.cityWar.defenceFleetIds = ['2远征船'];
     multilateral(f);
-    assert.deepEqual((await preview(f, settings)).reservedFleetIds, ['1远征船']);
+    const plan = await preview(f, settings);
+    assert.equal(plan.actions.length, 0);
+    assert.deepEqual(plan.reservedFleetIds, ['1远征船', '2远征船']);
   });
 
-  await check('没有对应宣战或指定城市不匹配时不预留闲置舰队', async () => {
-    for (const change of [
-      (f) => { f.state.war.declarations = []; },
-      (_f, settings) => { settings.cityWar.defenceFleetIds = ['1远征船', '2远征船']; },
-      (_f, settings) => { settings.cityWar.targetMode = 'selected'; settings.cityWar.cityRefs = ['1:3']; },
-    ]) {
-      const f = warForgeFixture(), settings = warForgeSettings();
-      change(f, settings);
-      assert.deepEqual((await preview(f, settings)).reservedFleetIds, []);
-    }
+  await check('只有进攻和防守目标都不存在时不预留舰队，职责或指定城市不匹配时由兜底接手', async () => {
+    const none = warForgeFixture(), noneSettings = warForgeSettings();
+    none.state.war.declarations = [];
+    assert.deepEqual((await preview(none, noneSettings)).reservedFleetIds, []);
+    const allDefence = warForgeFixture(), allDefenceSettings = warForgeSettings();
+    allDefenceSettings.cityWar.defenceFleetIds = ['1远征船', '2远征船'];
+    assert.deepEqual((await preview(allDefence, allDefenceSettings)).reservedFleetIds, ['1远征船', '2远征船']);
+    const selected = warForgeFixture(), selectedSettings = warForgeSettings();
+    selectedSettings.cityWar.targetMode = 'selected'; selectedSettings.cityWar.cityRefs = ['1:3'];
+    assert.deepEqual((await preview(selected, selectedSettings)).reservedFleetIds, ['1远征船', '2远征船'], '指定城市失效时按兜底跟随联盟有效目标');
   });
 
   await check('城战未开始或已经结束时不预留空闲舰队', async () => {
@@ -443,6 +458,16 @@ try {
       assert.equal(dispatchReservationReason(f.client, settings, 'pirateHunt', '1远征船'), '');
       assert.deepEqual(f.client.writes, []);
     } finally { Date.now = realNow; }
+  });
+
+  await check('进攻和防守目标都消失后预留检查释放旧城战意向，其他任务可以接续', async () => {
+    const f = warForgeFixture(), settings = warForgeSettings();
+    f.config.resources = { mapFiles: { 1: mapFile } };
+    reserveDispatch(f.client, 'cityWar', ['1远征船']);
+    f.state.war.declarations = [];
+    await refreshCityWarReservations(f.client, f.protocol, f.config, f.player, () => settings);
+    assert.equal(dispatchReservationReason(f.client, settings, 'pirateHunt', '1远征船'), '');
+    assert.deepEqual(f.client.writes, []);
   });
 
   await check('共享预留检查中设置被替换时标记未发送且不派遣', async () => {

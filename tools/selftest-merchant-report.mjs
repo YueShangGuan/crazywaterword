@@ -268,6 +268,23 @@ try {
     await f.trade();
     assert.deepEqual(f.state.writes.map(row => row.name), [requestName, 'TradeBuyRequest']);
   });
+  await test('到港后正收益货源售罄即写入停针冷却，下一程改用自然航行', async () => {
+    const f = fixture();
+    Object.assign(f.settings.merchant, { autoSpeedUp: true, speedUpMode: 'full', keepPointers: 0, closeBeforeRest: false });
+    f.state.stock['海商王加速'] = 4;
+    const max = f.config.tables.TradeGoodsCfg.data.find(row => row.goodsId === 1001).maxCount;
+    f.state.markets[10].goods[0].stock = max;
+    await f.trade();
+    const record = Object.values(f.ctx.ledger.keyRecords()).find(row =>
+      row.details?.scope?.startsWith('merchant-stockout:'));
+    assert.equal(record?.confirmed, true);
+    assert.deepEqual(record.details.goodsIds, [1001]);
+    assert(f.reports.some(row => row.label === '海商王 · 到港售罄' && row.skipped), '记录售罄并说明停针');
+    assert.equal(f.state.writes.filter(row => row.name === 'TradeMoveRequest').length, 1, '离港仍可自然换港');
+    await f.trade();
+    assert.equal(f.state.writes.filter(row => row.name === 'TradeSpeedRequest').length, 0, '本刷新周期不再发针');
+    assert.equal(f.state.stock['海商王加速'], 4);
+  });
   await test('走商读取初始行情时身份变化，不在共享子流程重新接受新身份', async () => {
     const f = fixture();
     f.state.onRead = stem => { if (stem === 'TradeGuildRadar') f.player.guildId = '9007199254741002'; };

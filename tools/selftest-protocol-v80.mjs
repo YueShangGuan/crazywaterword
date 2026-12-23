@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createDeclaredProtocol } from './fixtures/declared-protocol.mjs';
 
 const temporary = fs.realpathSync(os.tmpdir());
-const directory = fs.mkdtempSync(path.join(temporary, 'cw-protocol-v77-'));
+const directory = fs.mkdtempSync(path.join(temporary, 'cw-protocol-v80-'));
 process.env.CW_DATA_DIR = directory;
 process.env.CW_CONFIG_PACK = path.join(directory, 'config.json');
 process.env.CW_RESOURCE_DIR = path.join(directory, 'resources');
@@ -36,7 +36,7 @@ try {
   const config = { tables: { EmojiCfg: { data: [{ id: 1001, name: '招手' }] } } };
   const current = () => {}, schedule = work => work();
 
-  for (const [label, p, structured] of [['v77', protocol, true], ['legacy fixture', legacy, false]]) {
+  for (const [label, p, structured] of [['v80', protocol, true], ['legacy fixture', legacy, false]]) {
     const codec = structured ? createCodec(p) : null;
     const wire = (name, body) => codec ? codec.decode(codec.encode(name, 1, body)).body : p[name].decode(p[name].encode(body).finish());
     const channel = type => structured ? { type } : type;
@@ -128,10 +128,28 @@ try {
   assert.equal(protocol.SpringInfoRequest, undefined);
   assert.equal(protocol.EquinoxInfoRequest, undefined);
   assert.equal(protocol.SupplyCustomOpenRequest, undefined);
-  console.log('v77 内置协议：联盟错误归属、批量补给/锁定/保留属性、累充字段及新旧消息通过');
+  // v80：海商王时段改由独立推送下发，全渠道在线礼包获得服务器领取时间，
+  // 货轮/硅矿攻打的封禁通过 Prompt 枚举及 args[0] 到期时间返回。
+  assert.equal(protocol.Prompt.TREASURE_LOOT_BANNED, 102);
+  assert.equal(protocol.Prompt.CHIP_WAR_BANNED, 103);
+  const channel = round('ChannelRewardInfo', { rewardId: '全渠道在线奖励1', received: true, gotTs: 1797472906 });
+  assert.equal(channel.gotTs, 1797472906);
+  const got = round('GotChannelRewardRequest', { rewardId: '全渠道在线奖励1' });
+  assert.throws(() => protocol.GotChannelRewardRequest.decode(Buffer.alloc(0)),
+    /missing required 'rewardId'/);
+  assert.equal(got.rewardId, '全渠道在线奖励1');
+  const trade = round('SCTradeOpen', { trade: { period: 7, startTime: 100, endTime: 200 } });
+  assert.deepEqual({ ...trade.trade }, { period: 7, startTime: 100, endTime: 200 });
+  const activity = round('SCAllActivity', { snowball: { period: 5, startTime: 10, endTime: 20 } });
+  assert.equal(activity.snowball.period, 5);
+  assert.equal(activity.trade, undefined);
+  assert.equal('trade' in activity, false);
+  assert.equal(protocol.WeekSupplyInfoRequest && typeof protocol.WeekSupplyInfoRequest.encode, 'function');
+  assert.equal(protocol.MergePartyInfoRequest && typeof protocol.MergePartyInfoRequest.encode, 'function');
+  console.log('v80 内置协议：聊天、海商王独立推送、全渠道在线礼包领取时间、封禁提示及新活动消息通过');
 } finally {
   const target = fs.realpathSync(directory);
   assert.equal(path.dirname(target), temporary);
-  assert(path.basename(target).startsWith('cw-protocol-v77-'));
+  assert(path.basename(target).startsWith('cw-protocol-v80-'));
   fs.rmSync(target, { recursive: true, force: true });
 }

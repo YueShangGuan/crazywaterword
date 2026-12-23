@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHomelandHarness, createHomelandClient } from './fixtures/homeland-console.mjs';
-import { planHomelandMerges } from '../src/homeland-merge.mjs';
+import { planHomelandMerges, sortHomelandOrders } from '../src/homeland-merge.mjs';
 
 const h = await createHomelandHarness();
 const { readHomeland, executeHomeland, runHomeland } = await import('../src/homeland.mjs');
@@ -134,5 +134,75 @@ try {
     }
     assert.equal(cases, 864);
   });
+  await test('双旦活动的采摘篮订单优先，没有采摘篮时沿用原排序', async () => {
+    const basket = { type: 0, id: '活动26双旦_采摘篮', num: 5 };
+    const basketOrder = order('鱼1', 1, 1, { activityReward: basket });
+    const plainOrder = order('鱼1', 0);
+    const prefer = settings => Object.assign(settings.activityAutomation, { doubleDan: true, doubleDanBasketOrders: true });
+    assert.deepEqual(sortHomelandOrders([plainOrder, basketOrder], false).map(row => row.slot), [0, 1]);
+    assert.deepEqual(sortHomelandOrders([plainOrder, basketOrder], true).map(row => row.slot), [1, 0]);
+    assert.deepEqual(sortHomelandOrders([order('鱼1', 0), order('鱼1', 1)], true).map(row => row.slot), [0, 1]);
+    const limited = order('鱼1', 0, 1, { orderType: 1 });
+    assert.deepEqual(sortHomelandOrders([limited, basketOrder], true).map(row => row.slot), [1, 0]);
+
+    const f = setup(['鱼1'], [plainOrder, basketOrder]);
+    prefer(f.settings);
+    const view = await read(f);
+    assert.deepEqual(view.orders.map(row => row.slot), [1]);
+    await run(f);
+    assert.deepEqual(f.state.orders.map(row => row.slot), [0]);
+
+    const g = setup(['鱼1'], [order('鱼1', 0), order('鱼1', 1)]);
+    prefer(g.settings);
+    await run(g);
+    assert.deepEqual(g.state.orders.map(row => row.slot), [1]);
+
+    const expired = order('鱼1', 2, 1, { activityReward: basket, expireTs: 1 });
+    const h2 = setup(['鱼1'], [plainOrder, expired]);
+    h2.state.now = Math.floor(Date.now() / 1000);
+    prefer(h2.settings);
+    await run(h2);
+    assert.deepEqual(h2.state.orders.map(row => row.slot), [2], '过期采摘篮订单不抢占正常订单');
+
+    const limitedWithBasket = setup(['鱼1', '鱼1'], [order('鱼1', 0, 1, { orderType: 1 }), basketOrder]);
+    Object.assign(limitedWithBasket.settings.homeland, { limitedOrders: true });
+    prefer(limitedWithBasket.settings);
+    await run(limitedWithBasket);
+    const firstSubmit = limitedWithBasket.state.writes.find(row => row.name === 'DualCombineSubmitOrderRequest');
+    assert.equal(firstSubmit?.body.slot, 1, '有普通采摘篮订单时先做它，不先做无采摘篮的限时订单');
+
+    const groupedOff = setup(['鱼1'], [plainOrder, basketOrder]);
+    groupedOff.settings.activityAutomation.doubleDan = false;
+    groupedOff.settings.activityAutomation.doubleDanBasketOrders = true;
+    const offView = await read(groupedOff);
+    assert.deepEqual(offView.orders.map(row => row.slot), [0, 1], '双旦活动总开关关闭时采摘篮优先不生效');
+  });
+
+  await test('采摘篮订单突破预留体力，非采摘篮订单仍受预留限制', async () => {
+    const basket = { type: 0, id: '活动26双旦_采摘篮', num: 5 };
+    const prepare = (rewarded) => {
+      const f = h.fixture();
+      f.state.cells = [0, 1, 2, 3].map(cellId => ({ cellId, state: 2,
+        ...(cellId === 0 ? { piece: { uid: 100, pieceCfgId: '钩1', produceLeft: -1 } } : {}) }));
+      f.state.warehouse = []; f.state.stamina = 51;
+      f.state.orders = [order('鱼3', 0, 1, rewarded ? { activityReward: basket } : {})];
+      Object.assign(f.settings.homeland, { enabled: true, submitOrders: true, reserveStamina: 51 });
+      Object.assign(f.settings.activityAutomation, { doubleDan: true, doubleDanBasketOrders: true });
+      return f;
+    };
+    const f = prepare(true);
+    const result = await runHomeland(f.client, h.config, { ...f.options, maxActions: 1 });
+    assert.equal(result[0].status, 'confirmed');
+    assert.equal(f.state.writes.length, 1);
+    assert.equal(f.state.stamina, 50, '生产花费1后低于预留51，仍应允许继续');
+    const policy = await readHomeland(f.client, h.config, { ...f.options, automaticView: true });
+    assert.equal(policy.orderPolicy.basketOrdersPriority, true);
+
+    const g = prepare(false);
+    await runHomeland(g.client, h.config, { ...g.options, maxActions: 1 });
+    assert.equal(g.state.writes.length, 0, '没有采摘篮奖励时按原预留规则暂停');
+    assert.equal(g.state.stamina, 51);
+  });
+
   console.log(`家园合成专项 ${passed}/${passed} 通过`);
 } finally { await h.close(); }

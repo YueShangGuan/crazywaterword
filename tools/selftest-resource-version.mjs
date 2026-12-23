@@ -48,6 +48,20 @@ function cacheFiles(resources, version, asset = 'app-config.json') {
     [assetUrl]: { url: 'wxfile://usr/gamecaches/' + asset },
   } }));
 }
+function embeddedPackageFile(version, resources, appVersion, appConfig = raw(appVersion)) {
+  const file = path.join(packages, String(version), '__APP__.wxapkg');
+  const uuid = '11111111-1111-1111-1111-111111111111';
+  const embeddedIndex = { uuids: [uuid], types: ['cc.JsonAsset'], paths: { 0: ['appConfig', 0] },
+    versions: { import: [0, 'embedded'] } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, archive([
+    ['/src/settings.fixture.json', JSON.stringify({ assets: { server, remoteBundles: ['config_cn'],
+      bundleVers: { resources, config_cn: 'embedded-package-config' } } })],
+    [`/assets/resources/config.${resources}.json`, JSON.stringify(embeddedIndex)],
+    ['/assets/resources/import/11/11111111-1111-1111-1111-111111111111.embedded.json', JSON.stringify(appConfig)],
+  ]));
+  return file;
+}
 try {
   await test('无微信客户端时不猜版本、不发网络请求', async () => {
     assert.equal(discoverResourceVersion({ env }), null);
@@ -135,6 +149,17 @@ try {
     fs.mkdirSync(partial);
     fs.writeFileSync(path.join(partial, '_src_chunks_.wxapkg'), 'partial');
     assert.throws(() => discoverResourceVersion({ env }), error => error.code === 'ENOENT');
+  });
+  await test('v80 起 resources 内嵌主包：直接发现 appConfig 版本，不受旧 resources 远端缓存影响', async () => {
+    const file = embeddedPackageFile(80, 'r80', '1.18.0');
+    const bootstrap = readWechatResourceBootstrap({ env });
+    assert.equal(bootstrap.packageVersion, 80);
+    assert.equal(bootstrap.embeddedResources, true);
+    assert.deepEqual(discoverResourceVersion({ env }), { appVersion: '1.18.0',
+      source: 'wechat-package-embedded', packageVersion: 80, resourcesVersion: 'r80' });
+    const resolved = await resolveResourceVersion({ env, fetchJson: () => assert.fail('内嵌 appConfig 不应请求旧 resources 索引') });
+    assert.equal(resolved.source, 'wechat-package-embedded');
+    fs.rmSync(file);
   });
   console.log('客户端资源版本发现通过 ' + passed + ' 项。');
 } finally {

@@ -10,7 +10,7 @@ export function stageFailureLimit(value = 3) {
 export async function runStages(client, player, config, {
   maxFailures = 3, maxWins = Infinity, allowMutate = false, onStep = () => {}, onBattle = () => {},
   signal, wait = sleep, beforeBattle, schedule = work => work(),
-  executeBattle = work => work(), enabled = () => true, onLineupPhase,
+  executeBattle = work => work(), enabled = () => true, onLineupPhase, rotate = null,
 } = {}) {
   maxFailures = stageFailureLimit(maxFailures);
   const rows = config?.tables?.StageCfg?.data;
@@ -64,10 +64,16 @@ export async function runStages(client, player, config, {
     });
     if (result.reason) return { wins, reason: result.reason };
     if (!result.won) {
-      if (failures >= maxFailures) return { wins, reason: `第 ${stage} 关连续战败 ${failures} 次，已停止` };
+      if (failures >= maxFailures) {
+        // 多阵容轮换：当前阵容耗尽失败预算先换下一条，全部尝试过才停止。
+        if (rotate?.advance?.()) { failures = 0; continue; }
+        return { wins, reason: `第 ${stage} 关连续战败 ${failures} 次，已停止` + (rotate ? '，所选阵容已全部尝试' : '') };
+      }
       continue;
     }
     stage++;
+    // 进入新关卡后从第一条阵容重新开始轮换。
+    rotate?.reset?.();
   }
 }
 
@@ -88,7 +94,7 @@ export function createStageTask() {
       }
       return view();
     },
-    start({ maxFailures }, open, onError) {
+    start({ maxFailures }, open, onError, rotate = null) {
       if (controller) throw new Error('这个账号已经开启了主线推关');
       maxFailures = stageFailureLimit(maxFailures);
       controller = new AbortController();
@@ -101,14 +107,16 @@ export function createStageTask() {
           state.stage = player?.mainlineStage;
           state.reason = '挑战中';
           const result = await runStages(client, player, config, {
-            allowMutate: true, signal, maxFailures, beforeBattle, schedule, executeBattle, enabled, wait,
+            allowMutate: true, signal, maxFailures, beforeBattle, schedule, executeBattle, enabled, wait, rotate,
             onLineupPhase({ phase }) {
               state.lineupPhase = phase;
               state.lineupRestorePending = phase === 'pending' || phase === 'conflict';
             },
             onBattle({ stage, won, wins, failures }) {
               if (won) player.mainlineStage = stage + 1;
-              Object.assign(state, { stage: player.mainlineStage, wins, failures, reason: won ? `第 ${stage} 关胜利` : `第 ${stage} 关战败` });
+              const lineup = !won && rotate?.label?.() ? `（阵容 ${rotate.label()}）` : '';
+              Object.assign(state, { stage: player.mainlineStage, wins, failures,
+                reason: (won ? `第 ${stage} 关胜利` : `第 ${stage} 关战败 ${failures} 次`) + lineup });
             },
           });
           state.reason = result.reason;

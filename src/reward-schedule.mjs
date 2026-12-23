@@ -125,12 +125,15 @@ export function rewardSchedule(client) {
         if (completed?.state !== 'completed' || body?.orderOfTheDay?.rewardedNum !== completed.maxTier || schedule.due('orderDaily')) clearTask('orderDaily');
         break;
       }
-      case 'SCActivityActiveScoreUpdate': clearTask('festivalActive'); break;
+      case 'SCActivityActiveScoreUpdate': clearTasks(['festivalActive', 'doubleDanActive']); break;
       case 'SCNewCampaignReport': clearTask('campaignReports'); break;
       case 'SCOpenRankRedDot': clearTask('openRankRewards'); break;
       case 'SCAllActivity':
         clearTasks(activityTimeTasks);
         clearTask('weeklyActivity');
+        break;
+      case 'SCTradeOpen':
+        clearTasks(activityTimeTasks);
         break;
       case 'SCNewbieActivityUpdate': clearTask('newbieLogin'); break;
       case 'SCTrialRaidUpdate':

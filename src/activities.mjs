@@ -13,6 +13,8 @@ import { activityTimestamp, catalogEntry, pushedActivityEntries } from './activi
 import { weekChipPlan, checkWeekChipFactory, openWeekChipRound } from './week-chip.mjs';
 import { festivalTaskWindow } from './activity-availability.mjs';
 import { watchHeroRaidPushes } from './hero-raid-automation.mjs';
+import { doubleDanTaskKeys } from './double-dan-tasks.mjs';
+import { doubleDanActivity, doubleDanStatus } from './double-dan-activities.mjs';
 import { claimFestivalRewards, claimWeeklyRewards, claimVipDaily, festivalRewardKeys, weeklyRewardKeys, festivalRewardState, snowballState,
   compassState, weekChargeState, weekHeroStarState, weekFreePackState, syncFestivalDay } from './free-rewards.mjs';
 
@@ -215,7 +217,8 @@ export function activityEntries(client, week = [], festivals = client.festivals 
         ...festivalDisplayWindow(row, sub) });
     }
     if ((includeInactive || open(row, time)) && activities.length === before) activities.push({
-      id: 'festival:' + exactAutomationId(row.activityId), kind: 'limited', taskKeys: [],
+      id: 'festival:' + exactAutomationId(row.activityId), kind: 'limited',
+      taskKeys: row.type === '双旦活动' ? [...doubleDanTaskKeys] : [],
       name: linkage.length || row.type === '捞尸人联动活动' ? '酆都诡事（捞尸人联动）'
         : row.type || ({ 1: '五一活动', 2: '端午活动', 3: '人鱼活动' })[row.festival] || '节日活动 ' + row.activityId,
       ...festivalDisplayWindow(row),
@@ -269,6 +272,9 @@ export async function runActivity(client, config, { activityId, taskKey, enabled
   } else if (['riverScore', 'riverPass', 'riverHelp'].includes(taskKey)) {
     await riverActivity(client, config, { ...channel, player, key: taskKey, label: activity.name, ledger, manual: true,
       settings: getSettings, enabled: () => allowed(taskKey), report: collect });
+  } else if (doubleDanTaskKeys.includes(taskKey)) {
+    await doubleDanActivity(client, config, { ...channel, activityId, player, key: taskKey, label: activity.name, ledger, manual: true,
+      settings: getSettings, enabled: () => allowed(taskKey), report: collect });
   } else if (taskKey === 'edictPass') {
     await edictPassActivity(client, config, { ...channel, player, key: taskKey, label: activity.name + '战令', ledger, manual: true,
       settings: getSettings, enabled: () => allowed(taskKey), report: collect });
@@ -300,6 +306,13 @@ async function rewardStatus(client, config, activities, week, player, { readOrde
   };
   syncFestivalDay(client);
   for (const row of client.festivals ?? []) {
+    if (row.type === '双旦活动') {
+      const id = 'festival:' + exactAutomationId(row.activityId);
+      if (activities.some(item => item.id === id)) await safely(id, async () => {
+        const view = await doubleDanStatus(client, config, row, player);
+        put(id, view.lines, view.ready, view.badge);
+      });
+    }
     const state = festivalRewardState(client, row, config);
     const id = type => 'linkage:' + exactAutomationId(row.activityId) + ':' + type;
     if (state.sign && activities.some(item => item.id === id(11))) {

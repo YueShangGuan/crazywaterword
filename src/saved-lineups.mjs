@@ -2,6 +2,9 @@ import { toNumber } from './client.mjs';
 import { uidText } from './hero-equipment.mjs';
 import { iconEntry } from './art.mjs';
 
+// 主线“极限闯关阵容”的哨兵值：不是一个已存预设，而是按当前关卡推荐记录动态换阵。
+export const RECOMMEND_LINEUP_ID = 'recommend';
+
 const rows = (config, name) => config?.tables?.[name]?.data ?? [];
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const plain = value => object(value) && Object.getPrototypeOf(value) === Object.prototype;
@@ -57,7 +60,7 @@ export function formationSignature(formation) {
 }
 
 export function validateLineupSettings(group = {}) {
-  fields(group, ['presets', 'mainlinePresetId', 'trialPresets'], '阵容设置');
+  fields(group, ['presets', 'mainlinePresetId', 'mainlinePresetIds', 'trialPresets'], '阵容设置');
   const source = group.presets === undefined ? [] : group.presets;
   if (!Array.isArray(source)) throw new Error('保存的阵容必须是列表');
   const ids = new Set();
@@ -74,24 +77,63 @@ export function validateLineupSettings(group = {}) {
     }
     return { id, name: text(preset.name, '阵容名称', 60), formation };
   });
-  const mainlinePresetId = group.mainlinePresetId === undefined ? '' : group.mainlinePresetId;
-  if (typeof mainlinePresetId !== 'string' || mainlinePresetId.length > 120 || mainlinePresetId && !ids.has(mainlinePresetId)) {
-    throw new Error('主线选择的阵容已不存在');
+  // 主线选择以 mainlinePresetIds 列表为唯一真源；mainlinePresetId 是兼容旧读取方的
+  // 派生镜像（首条或哨兵值）。旧存档只带单个 mainlinePresetId 时自动换算成单元素列表。
+  // 'recommend' 与空选择都是独占值，只能单独出现；其余条目必须是已存在的预设编号。
+  let mainlinePresetIds;
+  if (group.mainlinePresetIds === undefined) {
+    const legacy = group.mainlinePresetId === undefined ? '' : group.mainlinePresetId;
+    if (typeof legacy !== 'string' || legacy.length > 120
+      || legacy && legacy !== RECOMMEND_LINEUP_ID && !ids.has(legacy)) {
+      throw new Error('主线选择的阵容已不存在');
+    }
+    mainlinePresetIds = legacy ? [legacy] : [];
+  } else {
+    if (!Array.isArray(mainlinePresetIds = group.mainlinePresetIds) || mainlinePresetIds.length > 20) {
+      throw new Error('主线阵容选择必须是最多 20 项的列表');
+    }
+    const seen = new Set();
+    for (const id of mainlinePresetIds) {
+      if (typeof id !== 'string' || !id || id.length > 120) throw new Error('主线选择的阵容编号无效');
+      if (seen.has(id)) throw new Error('主线阵容选择重复');
+      if (id !== RECOMMEND_LINEUP_ID && !ids.has(id)) throw new Error('主线选择的阵容已不存在');
+      if (mainlinePresetIds.length > 1 && (id === RECOMMEND_LINEUP_ID || id === '')) {
+        throw new Error('使用游戏当前阵容与极限闯关阵容不能与其他阵容同时选择');
+      }
+      seen.add(id);
+    }
   }
+  const mainlinePresetId = mainlinePresetIds[0] ?? '';
   const bindings = group.trialPresets === undefined ? [] : group.trialPresets;
   if (!Array.isArray(bindings)) throw new Error('副本阵容配置必须是列表');
   const raids = new Set();
   const trialPresets = bindings.map(binding => {
-    fields(binding, ['raidId', 'presetId'], '副本阵容绑定');
+    fields(binding, ['raidId', 'presetId', 'presetIds'], '副本阵容绑定');
     const raidId = text(binding.raidId, '副本编号');
-    const presetId = text(binding.presetId, '副本阵容编号');
     if (!/^[1-9]\d*$/.test(raidId) || !Number.isSafeInteger(Number(raidId))) throw new Error('副本编号无效');
     if (raids.has(raidId)) throw new Error('副本阵容配置重复');
-    if (!ids.has(presetId)) throw new Error('副本选择的阵容已不存在');
     raids.add(raidId);
-    return { raidId, presetId };
+    // 副本选择以 presetIds 列表为唯一真源；presetId 是兼容旧读取方的派生镜像（首条）。
+    // 旧存档/旧页面只带单个 presetId 时自动换算成单元素列表，存在性校验与列表路径一致。
+    let presetIds;
+    if (binding.presetIds === undefined) {
+      presetIds = [text(binding.presetId, '副本阵容编号')];
+    } else if (!Array.isArray(binding.presetIds) || binding.presetIds.length > 20) {
+      throw new Error('副本阵容选择必须是最多 20 项的列表');
+    } else {
+      presetIds = binding.presetIds;
+    }
+    const seen = new Set();
+    for (const id of presetIds) {
+      if (typeof id !== 'string' || !id || id.length > 120) throw new Error('副本选择的阵容编号无效');
+      if (seen.has(id)) throw new Error('副本阵容选择重复');
+      if (id === RECOMMEND_LINEUP_ID || !ids.has(id)) throw new Error('副本选择的阵容已不存在');
+      seen.add(id);
+    }
+    if (!presetIds.length) throw new Error('副本阵容选择不能为空，不需要时请删除该副本绑定');
+    return { raidId, presetIds, presetId: presetIds[0] };
   });
-  return { presets, mainlinePresetId, trialPresets };
+  return { presets, mainlinePresetId, mainlinePresetIds, trialPresets };
 }
 
 export function validateFleetLineupBindings(bindings, presets) {

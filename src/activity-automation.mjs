@@ -1,3 +1,5 @@
+import { doubleDanTaskKeys } from './double-dan-tasks.mjs';
+
 // Activity gates preserve the saved action switches across periods.
 export const activityAutomationFields = [
   { key: 'merchant.enabled', label: '海商王', taskKeys: ['merchantTrade', 'merchantRewards', 'tradeTasks'] },
@@ -16,6 +18,10 @@ export const activityAutomationFields = [
   { key: 'activityAutomation.festivalDaily', label: '每日签到与活跃', taskKeys: ['festivalSign', 'festivalActive', 'festivalActiveRewards'] },
   { key: 'activityAutomation.festivalGifts', label: '每日免费礼包', taskKeys: ['festivalGifts', 'festivalFreeGift', 'compassDaily', 'compassAdGift'] },
   { key: 'activityAutomation.river', label: '走江踏浪', taskKeys: ['riverScore', 'riverPass', 'riverHelp', 'snowballFree'] },
+  { key: 'activityAutomation.doubleDan', label: '双旦活动', taskKeys: [...doubleDanTaskKeys], fields: [
+    { key: 'activityAutomation.doubleDanBasketOrders', label: '优先完成有采摘篮的订单', taskKeys: [],
+      help: '开启后，只要当前还有未到期的采摘篮奖励家园订单，就优先完成它们，并允许突破家园「预留体力」的限制；没有这类订单时恢复原来的订单顺序和预留体力规则。仍需开启「自动完成工坊订单」。' },
+  ] },
   { key: 'activityAutomation.newbie', label: '新手七日登录', taskKeys: ['newbieLogin'] },
   { key: 'activityAutomation.beauty', label: '海上风采大赛', taskKeys: ['beautyVotes', 'beautyGift'], fields: [
     { key: 'schedule.beautyVotes', label: '每天投给当前最高票选手', taskKeys: ['beautyVotes'],
@@ -31,8 +37,10 @@ export const activityAutomationFields = [
 
 export const activityAutomationSettingFields = activityAutomationFields.flatMap(control => [control, ...(control.fields ?? [])]);
 
-export const activityAutomationDefaults = Object.fromEntries(activityAutomationFields
-  .filter(field => field.key.startsWith('activityAutomation.')).map(field => [field.key.split('.')[1], false]));
+export const activityAutomationDefaults = Object.fromEntries(
+  [...activityAutomationFields, ...activityAutomationFields.flatMap(field => field.fields ?? [])]
+    .filter(field => field.key.startsWith('activityAutomation.'))
+    .map(field => [field.key.split('.')[1], false]));
 
 const controls = new Map(activityAutomationFields.map(field => [field.key, field]));
 const taskControls = new Map(activityAutomationFields.flatMap(field => field.taskKeys.map(key => [key, field])));
@@ -48,6 +56,7 @@ const linkageControls = {
 
 export function activityAutomationControl(row) {
   if (!row || typeof row !== 'object') return null;
+  if (row.taskKeys?.some(key => doubleDanTaskKeys.includes(key))) return controls.get('activityAutomation.doubleDan');
   const source = row.sourceId ?? row.id;
   const id = typeof source === 'string' ? source : '';
   if (id === 'merchant') return controls.get('merchant.enabled');

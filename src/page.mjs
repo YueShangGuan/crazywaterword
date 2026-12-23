@@ -41,7 +41,7 @@ export const PAGE = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect fill='%23102d39' width='40' height='40' rx='8'/%3E%3Cpath fill='%23ffbd77' d='m20 3 4 13 13 4-13 4-4 13-4-13-13-4 13-4z'/%3E%3C/svg%3E">
-<title>疯狂水世界</title>
+<title>Crazy Water World</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#ffffff">
 <meta name="format-detection" content="telephone=no">
@@ -52,7 +52,7 @@ export const PAGE = `<!doctype html>
 ${chrome()}
 <div class="deck"><main>
   <nav id="resource-tabs" class="resource-tabs" aria-label="杂项分类" hidden>
-    <button type="button" data-resource-tab="guild">联盟</button><button type="button" data-resource-tab="inventory">仓库</button><button type="button" data-resource-tab="heroes">装备与徽章</button>
+    <button type="button" data-resource-tab="guild">联盟</button><button type="button" data-resource-tab="inventory">仓库</button><button type="button" data-resource-tab="heroes">装备|徽章|补给</button>
     <button type="button" data-resource-tab="giftcodes">礼包兑换</button>
     <button type="button" data-resource-tab="dailies">日常任务</button>
     <button type="button" data-resource-tab="shops">商店</button>
@@ -83,7 +83,7 @@ ${chrome()}
     ${inventoryPage()}
   </section>
 
-  <section id="tab-heroes" class="hidden" aria-label="装备与徽章">
+  <section id="tab-heroes" class="hidden" aria-label="装备|徽章|补给">
     ${heroesPage()}
   </section>
 
@@ -864,12 +864,14 @@ function refreshAccountStatuses() {
 let accountDetailsOwner=null;
 function renderHostingControl() {
   const resume = snapshot.paused || (snapshot.loginBlocked && !snapshot.reconnecting);
-  const running = snapshot.looping || snapshot.reconnecting;
-  const hosting = running || snapshot.connected || snapshot.state === 'CONNECTING' || connectingAccounts.has(current);
+  // 被顶号后不论是否开启自动重连，挂机按钮都改为手动重连；暂停挂机只在正常运行时提供。
+  const kicked = !snapshot.paused && !!(snapshot.loginBlocked || snapshot.reconnecting);
+  const running = !kicked && (snapshot.looping || snapshot.reconnecting);
+  const hosting = snapshot.looping || snapshot.reconnecting || snapshot.connected || snapshot.state === 'CONNECTING' || connectingAccounts.has(current);
   const pending = !current || hostingActions.has(current);
   $('loop-toggle').disabled = pending || !!snapshot.paused || !!snapshot.loopStopping || (!running && loopAccount !== current);
   $('loop-toggle').textContent = snapshot.loopStopping ? '暂停中…' : running ? '暂停挂机' : '开始挂机';
-  $('loop-toggle').title = snapshot.paused ? '请先恢复托管' : running ? '停止自动循环，保留游戏连接和手动操作' : '按已保存的任务持续挂机，直到手动暂停';
+  $('loop-toggle').title = snapshot.paused ? '请先恢复托管' : kicked ? '立即手动重新登录并继续挂机' : running ? '停止自动循环，保留游戏连接和手动操作' : '按已保存的任务持续挂机，直到手动暂停';
   $('account-pause').disabled = pending || ((resume || !hosting) && (!!snapshot.loopStopping || loopAccount !== current));
   const switchRole = snapshot.paused && accounts.find(account => account.id === current)?.hasSiblingRoles;
   $('account-pause').textContent = switchRole ? '同时托管此角色' : resume ? '恢复托管' : hosting ? '暂停托管' : '开始托管';
@@ -991,7 +993,8 @@ $('account-pause').onclick = async () => {
 $('loop-toggle').onclick = async () => {
   const account = current;
   if (!account || $('loop-toggle').disabled) return;
-  const stop = !!(snapshot.looping || snapshot.reconnecting);
+  const kicked = !snapshot.paused && !!(snapshot.loginBlocked || snapshot.reconnecting);
+  const stop = !kicked && !!(snapshot.looping || snapshot.reconnecting);
   stateActions.setFlag('hosting', account, true);
   accountStatusRevision++;
   loopVersion++;
@@ -1002,11 +1005,15 @@ $('loop-toggle').onclick = async () => {
       if (current !== account || !await saveLoopInterval()) return;
     }
     if (current !== account) return;
-    const data = await call('/api/loop/' + (stop ? 'stop' : 'start'), {
-      method: 'POST', body: JSON.stringify({ confirm: true }),
-    });
+    const status = kicked
+      ? await call('/api/accounts/pause', {
+        method: 'POST', body: JSON.stringify({ confirm: true, paused: false, start: true }),
+      })
+      : (await call('/api/loop/' + (stop ? 'stop' : 'start'), {
+        method: 'POST', body: JSON.stringify({ confirm: true }),
+      })).status;
     if (current === account) loopVersion++;
-    setAccountStatus(account, data.status);
+    setAccountStatus(account, status);
     if (!stop) stateActions.setFlag('disconnected', account, false);
     if (current !== account) return;
     renderAccountSelect();
@@ -1082,7 +1089,7 @@ const HERO_STATUS = { ready: '可做', done: '已完成', blocked: '不可做' }
 let stageVersion = 0;
 let stageAccount = null;
 function stagePreferences() {
-  return { maxFailures: Number($('stage-failures').value), lineupId: selectedLineupId('mainline') };
+  return { maxFailures: Number($('stage-failures').value), lineupIds: selectedLineupIds('mainline') };
 }
 function renderStages(data) {
   stateActions.setGameData(current, 'stages', data);
@@ -1090,14 +1097,14 @@ function renderStages(data) {
   $('stage-stop').disabled = !data.running || data.stopping;
   $('stage-failures').disabled = data.running;
   const lineupControl = $('stage-lineup-control');
-  let lineupSelect = lineupControl.querySelector('select');
+  let lineupSelect = lineupControl.querySelector('[data-lineup-mode]');
   if (!lineupSelect || lineupSelect.dataset.lineupAccount !== current) {
     lineupSelect?.remove();
     lineupControl.querySelector('button')?.remove();
     lineupControl.querySelector('[data-lineup-choice-status]')?.remove();
     lineupSelect = createLineupSelect(current, 'mainline');
     lineupControl.appendChild(lineupSelect);
-    lineupControl.appendChild(createLineupPreviewButton(current, lineupSelect));
+    lineupControl.appendChild(createLineupPreviewButton(current, lineupSelect, { recommend: true }));
     lineupControl.appendChild(createLineupChoiceStatus(current));
   }
   lineupSelect.disabled = data.running || !current;
@@ -1114,13 +1121,13 @@ async function refreshStages() {
   if (stageAccount !== account) {
     stageAccount = account;
     const lineupControl = $('stage-lineup-control');
-    lineupControl.querySelector('select')?.remove();
+    lineupControl.querySelector('[data-lineup-mode]')?.remove();
     lineupControl.querySelector('button')?.remove();
     lineupControl.querySelector('[data-lineup-choice-status]')?.remove();
     const lineupSelect = createLineupSelect(account, 'mainline');
     lineupSelect.disabled = true;
     lineupControl.appendChild(lineupSelect);
-    lineupControl.appendChild(createLineupPreviewButton(account, lineupSelect));
+    lineupControl.appendChild(createLineupPreviewButton(account, lineupSelect, { recommend: true }));
     lineupControl.appendChild(createLineupChoiceStatus(account));
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem('stages:' + account)) || {}; } catch {}
@@ -2471,7 +2478,8 @@ async function toggleAccountCardLoop(id, exclusive = false) {
   const account = accounts.find(row => row.id === id);
   if (!account || hostingActions.has(id)) return;
   const status = id === current ? snapshot : account.status ?? {};
-  const stop = !exclusive && !!(status.looping || status.reconnecting);
+  const kicked = !status.paused && !!(status.loginBlocked || status.reconnecting);
+  const stop = !exclusive && !kicked && !!(status.looping || status.reconnecting);
   if (status.loopStopping || (!stop && id === current && loopAccount !== id)) return;
   stateActions.setFlag('hosting', id, true);
   accountStatusRevision++;
@@ -2509,6 +2517,10 @@ function createAccountCard(id) {
   const action = name => card.querySelector('[data-account-action="' + name + '"]');
   action('select').onclick = async () => {
     if (await useAccountCard(id)) card.querySelector('[data-account-field="title"]').focus();
+  };
+  action('relogin').onclick = () => {
+    card.querySelector('details').open = false;
+    return openAccountRelogin(id);
   };
   action('exclusive').onclick = () => {
     card.querySelector('details').open = false;
@@ -2616,7 +2628,8 @@ function renderAccountCard(card, account) {
   const fields = {
     title: account.label || seen.nickname || account.title,
     channel: accountChannel(account.source),
-    status: connectingAccounts.has(account.id) ? '连接中…' : connectionStatus(status),
+    status: connectingAccounts.has(account.id) ? '连接中…'
+      : account.reloginRequired && !status.connected ? '登录已过期 · 请重新登录' : connectionStatus(status),
     role: seen.nickname || '待连接读取',
     world: world || '待连接读取',
     level: seen.level == null ? '—' : String(seen.level),
@@ -2636,11 +2649,14 @@ function renderAccountCard(card, account) {
   badge.classList.add(connectionStatusKind(status, connectingAccounts.has(account.id)));
   const select = card.querySelector('[data-account-action="select"]');
   select.hidden = selected;
+  const relogin = card.querySelector('[data-account-action="relogin"]');
+  relogin.hidden = !account.reloginRequired;
   const loop = card.querySelector('[data-account-action="loop"]');
-  const running = status.looping || status.reconnecting;
+  const kicked = !status.paused && !!(status.loginBlocked || status.reconnecting);
+  const running = !kicked && (status.looping || status.reconnecting);
   loop.disabled = hostingActions.has(account.id) || !!status.loopStopping || (!running && account.id === current && loopAccount !== current);
   loop.textContent = status.loopStopping ? '暂停中…' : hostingActions.has(account.id) ? '处理中…' : running ? '暂停挂机' : '开始挂机';
-  loop.title = running ? '停止此账号自动循环，保留游戏连接和手动操作' : '按此账号已保存的任务持续挂机，直到手动暂停';
+  loop.title = kicked ? '立即手动重新登录并继续挂机' : running ? '停止此账号自动循环，保留游戏连接和手动操作' : '按此账号已保存的任务持续挂机，直到手动暂停';
   if (account.hasSiblingRoles && status.paused && !loop.disabled) {
     loop.textContent = '同时托管此角色';
     loop.title = '按本角色的配置开始挂机，其他区服继续运行';

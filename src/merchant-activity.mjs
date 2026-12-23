@@ -15,6 +15,7 @@ import { runMerchantReport } from './merchant-report.mjs';
 import { MERCHANT_PROFIT_GOAL, merchantGoal } from './merchant-goal.mjs';
 import { resolveMerchantIntel, merchantEditView, portRevision } from './merchant-intel.mjs';
 import { merchantOpeningRadar } from './merchant-race.mjs';
+import { recordMerchantStockout } from './merchant-stockout.mjs';
 import { materialIcon } from './art.mjs';
 
 export { planMerchant } from './merchant-planner.mjs';
@@ -73,7 +74,8 @@ async function readMerchantPlan(config, event, state, time, ask, voyage, options
   const opening = timing.tradeStartTime + (plannedAt < timing.tradeStartTime ? 0 : 86400);
   const effective = !timing.tradingOpen || plannedAt + timing.travelSeconds + step >= timing.tradeEndTime
     ? merchantOpeningRadar(intel.radar, state, options.player, plannedAt, opening) : intel.radar;
-  const inputs = { ...options, preferredPort: voyage.preferredPort, plannedOpening: voyage.plannedOpening,
+  const diagnostics = {};
+  const inputs = { ...options, diagnostics, preferredPort: voyage.preferredPort, plannedOpening: voyage.plannedOpening,
     openingCargoPids: voyage.openingCargoPids }, policy = merchantSettings(options.settings);
   let plan = planMerchant(config, event, state, marketSnapshot, effective, plannedAt, voyage.visited, inputs);
   // 当天来不及自然跑完一程时，试一程用针赶在收盘前成交的航次。库存或额度核对不过就照原计划隔夜或等待。
@@ -90,11 +92,12 @@ async function readMerchantPlan(config, event, state, time, ask, voyage, options
     if (marketEpoch(config, at) !== marketEpoch(config, observedAt) || options.quoteRevision?.() !== quoteRevision)
       return { kind: 'wait', reason: '核对收尾库存期间行情已刷新，等待重新报价' };
     plan = merchantClosingRoute(config, event, state, marketSnapshot, effective, radar, at, voyage.visited,
-      { ...inputs, settings: policy, actionSeconds: step }, budget) ?? plan;
+      { ...inputs, diagnostics: {}, settings: policy, actionSeconds: step }, budget) ?? plan;
   }
   if (Array.isArray(effective?.radar) && effective.radar.some(port => port?.manualIntel && port.cityId === plan.destination))
     plan.label += '；目的港参考手动情报';
-  options.observed?.({ state, market: marketSnapshot, radar: effective, plan });
+  options.observed?.({ state, market: marketSnapshot, radar: effective, plan, time: plannedAt,
+    ...(diagnostics.soldOut && { soldOutGoods: diagnostics.soldOutGoods }) });
   const strategy = merchantStrategyPlan(plan, config, event, state, policy, options.now?.() ?? time, options.ledger);
   return { ...strategy, marketSnapshot, quoteRevision, radarSnapshot: radar ?? { radar: [] }, intelScope: intel.scope, intelVersion: digest(intel.edits) };
 }
@@ -409,6 +412,17 @@ async function runMerchantActivity(client, config, ctx, quoteRevision) {
       remember: market => rememberMarket(ctx.ledger, market),
       observed: observed => {
         if (observed.market) recordMerchantSnapshot(ctx.ledger, { ...observed, event, time: clock(client), config, settings: ctx.settings?.(), actionSeconds: actionInterval });
+        if (observed.soldOutGoods?.length && observed.market) {
+          const at = observed.time ?? clock(client), timing = merchantTiming(config, event, at);
+          if (timing.tradingOpen && positive(timing.previousRefreshAt) && timing.nextRefreshAt > at &&
+            recordMerchantStockout(ctx.ledger, event, { cityId: observed.market.cityId, refreshAt: timing.previousRefreshAt,
+              until: timing.nextRefreshAt, observedAt: at, goodsIds: observed.soldOutGoods })) {
+            const until = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false })
+              .format(timing.nextRefreshAt * 1000);
+            ctx.report({ label: '海商王 · 到港售罄', skipped: true,
+              reason: '本港已无可买的正收益货源，停针冷却至 ' + until + '，改为自然航行' });
+          }
+        }
         watchMerchant(client).observe({ ...observed, event, time: clock(client), config, settings: ctx.settings?.() });
       }
     });

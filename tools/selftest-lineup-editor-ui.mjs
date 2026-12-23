@@ -90,8 +90,16 @@ function fixture({ server = new Map([['account-a', savedData()]]) } = {}) {
     const data = server.get(request.account) || savedData();
     if (request.url.startsWith('/api/lineup-presets/bind?')) {
       if (request.body.revision !== data.revision) throw Object.assign(new Error('配置版本冲突'), { fields: { revision: '已变化' } });
-      const updated = { ...data, mainlinePresetId: request.body.mainlinePresetId,
-        trialPresets: clone(request.body.trialPresets), revision: data.revision + 1 };
+      // 与真实服务器一致：列表是唯一真源，mainlinePresetId 与副本 presetId 镜像首条。
+      const mainlinePresetIds = Array.isArray(request.body.mainlinePresetIds)
+        ? clone(request.body.mainlinePresetIds)
+        : request.body.mainlinePresetId ? [request.body.mainlinePresetId] : [];
+      const trialPresets = clone(request.body.trialPresets).map(binding => {
+        const presetIds = Array.isArray(binding.presetIds) ? binding.presetIds : [binding.presetId].filter(Boolean);
+        return { raidId: binding.raidId, presetIds, presetId: presetIds[0] ?? '' };
+      });
+      const updated = { ...data, mainlinePresetIds, mainlinePresetId: mainlinePresetIds[0] ?? '',
+        trialPresets, revision: data.revision + 1 };
       server.set(request.account, updated);
       return clone(updated);
     }
@@ -107,7 +115,8 @@ function fixture({ server = new Map([['account-a', savedData()]]) } = {}) {
     $: id => ({ 'saved-lineup-view': host, 'saved-lineup-actions': presetActions })[id] || null,
     el: (tag, className, text) => new Element(tag, className, text),
     Option: class extends Element { constructor(text, value) { super('option', '', text); this.value = value; } },
-    document: { body, activeElement: null, querySelectorAll: selector => selector === 'select[data-lineup-mode]' ? selectors : body.querySelectorAll(selector), elementFromPoint: () => runtime.drop },
+    document: { body, activeElement: null,
+      querySelectorAll: selector => selector === 'select[data-lineup-mode]' ? selectors.filter(node => node.tagName === 'SELECT') : body.querySelectorAll(selector), elementFromPoint: () => runtime.drop },
     call: async (url, options) => {
       const request = { url, account: new URL(url, 'http://localhost').searchParams.get('account'),
         body: options?.body && JSON.parse(options.body) };
@@ -185,33 +194,60 @@ await test('Pointer拖拽交换与下阵，取消拖拽保留草稿', () => {
   assert.equal(f.draft().formation.heroPositions.some(item => item.heroId === 'a'), false);
 });
 
+// 主线控件是多选组件：先取消已勾选项再勾目标（'' 即清空为「使用游戏当前阵容」）。
 const chooseLineup = (f, mode, raidId, value, account = f.context.current) => {
-  const select = f.context.createLineupSelect(account, mode, raidId);
-  f.selectors.push(select);
-  select.value = value;
-  return { select, saving: select.onchange() };
+  const control = f.context.createLineupSelect(account, mode, raidId);
+  f.selectors.push(control);
+  let saving;
+  if (mode !== 'fleet') {
+    const label = value === '' ? '使用游戏当前阵容'
+      : f.server.get(account).presets.find(preset => preset.id === value)?.name ?? value;
+    const rows = () => control.children.at(-1).firstElementChild.children;
+    const inputs = () => rows().map(row => row.children[0]);
+    for (let guard = 0;; guard++) {
+      const input = inputs().find(input => input.checked
+        && input.getAttribute('aria-label') !== label
+        && input.getAttribute('aria-label') !== '使用游戏当前阵容');
+      if (!input) break;
+      assert(guard < 20, '多选面板取消勾选未收敛');
+      input.checked = false; input.onchange();
+    }
+    if (value !== '') {
+      const input = inputs().find(input => input.getAttribute('aria-label') === label);
+      assert(input, '多选面板缺少选项 ' + label);
+      input.checked = true; input.onchange();
+    }
+    saving = f.context.savedLineupState(account).bindingSave;
+  } else {
+    control.value = value;
+    saving = control.onchange();
+  }
+  return { select: control, saving };
 };
 const boundData = () => ({ ...savedData(),
   presets: [...savedData().presets, { id: 'p2', name: '阵容B', formation: formation() }],
-  mainlinePresetId: 'p1', trialPresets: [{ raidId: '1', presetId: 'p2' }, { raidId: '2', presetId: 'p1' }],
+  mainlinePresetId: 'p1', mainlinePresetIds: ['p1'],
+  trialPresets: [{ raidId: '1', presetIds: ['p2'], presetId: 'p2' }, { raidId: '2', presetIds: ['p1'], presetId: 'p1' }],
 });
 
 await test('挑战阵容读取账号配置并按主线和各试炼隔离，删除选择明确显示', () => {
-  const f = fixture({ server: new Map([['account-a', boundData()], ['account-b', { ...boundData(), mainlinePresetId: 'p2', trialPresets: [] }]]) });
-  assert.equal(f.context.createLineupSelect('account-a', 'mainline').value, 'p1');
+  const f = fixture({ server: new Map([['account-a', boundData()], ['account-b', { ...boundData(), mainlinePresetId: 'p2', mainlinePresetIds: ['p2'], trialPresets: [] }]]) });
+  assert.deepEqual(clone(f.context.createLineupSelect('account-a', 'mainline').lineupIds()), ['p1']);
   const trial = f.context.createLineupSelect('account-a', 'trial', 1);
-  assert.equal(trial.value, 'p2');
+  assert.deepEqual(clone(trial.lineupIds()), ['p2']);
   assert.equal(f.context.selectedLineupId('trial', 2), 'p1');
   assert.equal(f.context.selectedLineupId('trial', 3), '');
   f.context.adoptSavedLineups(f.context.savedLineupState('account-b'), clone(f.server.get('account-b')));
   f.context.current = 'account-b';
   assert.equal(f.context.selectedLineupId('mainline'), 'p2');
   assert.equal(f.context.selectedLineupId('trial', 1), '');
-  trial.value = ''; trial.onchange();
+  trial.lineupIds = () => [];
   assert.equal(f.calls.length, 0, '旧账号控件不能修改新账号配置');
-  f.context.current = 'account-a'; f.selectors.push(trial); f.state.saved.presets = [];
-  f.context.updateManualLineupSelects('account-a');
-  assert.equal(trial.value, 'p2'); assert.match(trial.children.at(-1).textContent, /已删除/);
+  f.context.current = 'account-a'; f.selectors.push(trial);
+  trial.lineupIds = () => ['p2']; trial.refreshPick();
+  f.state.saved.presets = [];
+  trial.refreshPick();
+  assert.deepEqual(clone(trial.lineupIds()), ['p2']); assert.match(trial.children.at(-1).textContent, /已删除/);
 });
 
 await test('选择挑战阵容立即写入账号配置，新页面直接恢复且只修改对应绑定', async () => {
@@ -221,12 +257,13 @@ await test('选择挑战阵容立即写入账号配置，新页面直接恢复�
   assert.equal(server.get('account-a').mainlinePresetId, 'p2');
   assert.deepEqual(server.get('account-a').trialPresets, original.trialPresets);
   await chooseLineup(f, 'trial', 1, 'p1').saving;
-  assert.deepEqual(server.get('account-a').trialPresets, [{ raidId: '1', presetId: 'p1' }, { raidId: '2', presetId: 'p1' }]);
+  assert.deepEqual([...server.get('account-a').trialPresets].sort((a, b) => a.raidId.localeCompare(b.raidId)),
+    [{ raidId: '1', presetIds: ['p1'], presetId: 'p1' }, { raidId: '2', presetIds: ['p1'], presetId: 'p1' }]);
   assert.deepEqual(server.get('account-a').presets, original.presets);
   const reloaded = fixture({ server });
   assert.equal(reloaded.context.selectedLineupId('mainline'), 'p2');
-  assert.equal(reloaded.context.createLineupSelect('account-a', 'trial', 1).value, 'p1');
-  assert.equal(reloaded.context.createLineupSelect('account-a', 'trial', 2).value, 'p1');
+  assert.deepEqual(clone(reloaded.context.createLineupSelect('account-a', 'trial', 1).lineupIds()), ['p1']);
+  assert.deepEqual(clone(reloaded.context.createLineupSelect('account-a', 'trial', 2).lineupIds()), ['p1']);
   assert.equal(f.state.bindingError, '');
   assert(f.calls.every(request => new URL(request.url, 'http://localhost').pathname === '/api/lineup-presets' || request.url.startsWith('/api/lineup-presets/bind?')));
   assert(f.calls.filter(request => request.body).every(request => request.body.confirm === true));
@@ -241,7 +278,7 @@ await test('改回游戏当前阵容清空相应配置，不影响其他试炼�
   assert.equal(reloaded.context.selectedLineupId('mainline'), '');
   assert.equal(reloaded.context.selectedLineupId('trial', 1), '');
   assert.equal(reloaded.context.selectedLineupId('trial', 2), 'p1');
-  assert.deepEqual(server.get('account-a').trialPresets, [{ raidId: '2', presetId: 'p1' }]);
+  assert.deepEqual(server.get('account-a').trialPresets, [{ raidId: '2', presetIds: ['p1'], presetId: 'p1' }]);
   assert.deepEqual(server.get('account-b'), boundData());
 });
 
@@ -266,7 +303,7 @@ await test('连续更改阵容按账号串行保存，较早响应不能覆盖�
   assert.equal(f.server.get('account-a').mainlinePresetId, '');
   assert.equal(f.server.get('account-a').trialPresets.find(item => item.raidId === '1').presetId, 'p1');
   assert.equal(f.context.selectedLineupId('mainline'), '');
-  assert.equal(first.select.value, ''); assert.equal(latest.select.value, '');
+  assert.deepEqual(clone(first.select.lineupIds()), []); assert.deepEqual(clone(latest.select.lineupIds()), []);
 });
 
 await test('版本冲突后读取最新配置重试，保留其他入口新增的试炼绑定', async () => {
@@ -281,9 +318,11 @@ await test('版本冲突后读取最新配置重试，保留其他入口新增�
     return f.respond(request);
   };
   await chooseLineup(f, 'mainline', undefined, 'p2').saving;
-  assert.equal(writes, 2);
+  // 多选一次选择经历两次勾选动作（先取消旧选择再勾选新选择），串行保存共 3 次写入：
+  // 首次保存第 1 笔冲突后重试成功，第二次保存直接成功。
+  assert.equal(writes, 3);
   assert.equal(f.server.get('account-a').mainlinePresetId, 'p2');
-  assert.deepEqual(f.server.get('account-a').trialPresets.at(-1), { raidId: '3', presetId: 'p2' });
+  assert.deepEqual(f.server.get('account-a').trialPresets.at(-1), { raidId: '3', presetIds: ['p2'], presetId: 'p2' });
   assert.equal(f.state.bindingError, '');
 });
 
@@ -294,7 +333,7 @@ await test('配置保存失败恢复服务器选择并显示错误，之后仍�
   const failed = chooseLineup(f, 'mainline', undefined, 'p2');
   await failed.saving;
   assert.equal(f.context.selectedLineupId('mainline'), 'p1');
-  assert.equal(failed.select.value, 'p1');
+  assert.deepEqual(clone(failed.select.lineupIds()), ['p1']);
   assert.equal(f.server.get('account-a').mainlinePresetId, 'p1');
   assert.match(f.state.bindingError, /配置写入失败/);
   assert.match(status.textContent, /配置写入失败/);
@@ -316,11 +355,11 @@ await test('保存回包丢失后回读服务器配置，不把已写入选择�
   await saving;
   assert.equal(f.server.get('account-a').mainlinePresetId, 'p2');
   assert.equal(f.context.selectedLineupId('mainline'), 'p2');
-  assert.equal(select.value, 'p2');
+  assert.deepEqual(clone(select.lineupIds()), ['p2']);
 });
 
 await test('阵容绑定保存中切号只更新原账号，其他账号选择保持独立', async () => {
-  const server = new Map([['account-a', boundData()], ['account-b', { ...boundData(), mainlinePresetId: '' }]]);
+  const server = new Map([['account-a', boundData()], ['account-b', { ...boundData(), mainlinePresetId: '', mainlinePresetIds: [] }]]);
   const f = fixture({ server }), entered = deferred(), release = deferred();
   f.runtime.response = async request => {
     if (request.account === 'account-a' && request.body) { entered.resolve(); await release.promise; }
@@ -344,9 +383,9 @@ await test('服务器绑定变化时同步挑战选择，即使阵容列表本�
   const f = fixture({ server: new Map([['account-a', boundData()]]) });
   const select = f.context.createLineupSelect('account-a', 'mainline'); f.selectors.push(select);
   const previous = f.server.get('account-a');
-  f.server.set('account-a', { ...previous, mainlinePresetId: 'p2', revision: previous.revision + 1 });
+  f.server.set('account-a', { ...previous, mainlinePresetId: 'p2', mainlinePresetIds: ['p2'], revision: previous.revision + 1 });
   await f.context.refreshSavedLineups();
-  assert.equal(select.value, 'p2'); assert.equal(f.context.selectedLineupId('mainline'), 'p2');
+  assert.deepEqual(clone(select.lineupIds()), ['p2']); assert.equal(f.context.selectedLineupId('mainline'), 'p2');
 });
 
 await test('读取结果过期与切号不会覆盖其他账号或编辑草稿', async () => {
@@ -402,7 +441,7 @@ await test('保存中切号，完成响应只更新原账号且不重绘当前�
 await test('HTML与挑战接线包含编辑入口、单次和连续选择及手机触控样式', () => {
   assert(markup.includes('id="saved-lineup-view"'));
   assert(progression.includes("selectedLineupId('trial', payload.raidId)"));
-  assert(progression.includes("selectedLineupId('trial', row.raidId)"));
+  assert(progression.includes("selectedLineupIds('trial', row.raidId)"));
   assert(progression.includes("typeof createLineupSelect === 'function'"));
   assert(script.includes("'/api/lineup-presets/recover'"));
   assert(script.includes('expectedTransactionId'));
@@ -612,7 +651,8 @@ await test('主线切号立即替换阵容选项，新账号读取失败仍保�
   const f = fixture(), control = new Element(), pending = deferred(), errors = [];
   const oldSelect = f.context.createLineupSelect('account-a', 'mainline');
   oldSelect.remove = () => { control.children = control.children.filter(child => child !== oldSelect); };
-  control.querySelector = () => control.children.find(child => child.tagName === 'SELECT');
+  // 主线控件现为主选多选组件（details），查找按新结构来。
+  control.querySelector = () => control.children.find(child => child.tagName === 'DETAILS');
   control.append(oldSelect);
   const newState = f.context.savedLineupState('account-b');
   f.context.adoptSavedLineups(newState, { ...savedData(), presets: [{ id: 'p2', name: '账号B阵容', formation: formation() }] });
@@ -631,14 +671,14 @@ await test('主线切号立即替换阵容选项，新账号读取失败仍保�
   assert(start >= 0 && end > start);
   vm.runInContext(pageSource.slice(start, end), f.context);
   const refreshing = f.context.refreshStages();
-  const newSelect = control.querySelector('select');
+  const newSelect = control.querySelector('details');
   assert.notEqual(newSelect, oldSelect);
   assert.equal(newSelect.dataset.lineupAccount, 'account-b');
   assert.equal(newSelect.disabled, true);
   assert.match(newSelect.textContent, /账号B阵容/);
   assert(!newSelect.textContent.includes('阵容A'));
   pending.reject(new Error('新账号状态读取失败')); await refreshing;
-  assert.equal(control.querySelector('select'), newSelect);
+  assert.equal(control.querySelector('details'), newSelect);
   assert.equal(newSelect.disabled, true);
   assert.deepEqual(errors, ['新账号状态读取失败']);
 });
@@ -736,15 +776,18 @@ await test('保存失败保留编辑弹窗，保存成功更新列表且不显�
   assert(!f.host.textContent.includes('已保存'));
 });
 
-await test('查看按钮保留select原事件，并随选项与删除状态同步', async () => {
-  const f = fixture(), select = f.context.createLineupSelect('account-a', 'mainline');
-  const original = select.onchange, button = f.context.createLineupPreviewButton('account-a', select);
-  assert.equal(select.onchange, original); assert.equal(button.disabled, true);
-  select.value = 'p1'; await select.dispatch('change');
-  assert.equal(button.disabled, false); assert.equal(f.context.selectedLineupId('mainline'), 'p1');
-  f.state.saved.presets = []; f.selectors.push(select); f.context.updateManualLineupSelects('account-a');
+await test('查看按钮随多选选择与删除状态同步，未选或已删除时禁用', async () => {
+  const f = fixture(), picker = f.context.createLineupSelect('account-a', 'mainline');
+  const button = f.context.createLineupPreviewButton('account-a', picker, { recommend: true });
+  assert.equal(button.disabled, true);
+  const rows = () => picker.children.at(-1).firstElementChild.children;
+  const input = rows().map(row => row.children[0]).find(item => item.getAttribute('aria-label') === '阵容A');
+  input.checked = true; input.onchange(); picker.lineupPreviewUpdate();
+  assert.deepEqual(clone(picker.lineupIds()), ['p1']);
+  assert.equal(button.disabled, false); assert.equal(button.title, '');
+  f.state.saved.presets = []; f.selectors.push(picker); picker.refreshPick(); picker.lineupPreviewUpdate();
   assert.equal(button.disabled, true); assert.match(button.title, /已删除/);
-  assert.match(select.textContent, /已删除的阵容/);
+  assert.match(picker.textContent, /已删除的阵容/);
 });
 
 console.log(`阵容编辑界面 ${passed}/${passed} 通过`);

@@ -467,7 +467,9 @@ await test('挂机和托管按钮分别覆盖空闲、运行、暂停、顶号�
     [{ connected: true, looping: true }, '暂停托管', '暂停挂机'],
     [{ paused: true, looping: true }, '恢复托管', '暂停挂机'],
     [{ loginBlocked: true }, '恢复托管', '开始挂机'],
-    [{ loginBlocked: true, reconnecting: true }, '暂停托管', '暂停挂机'],
+    [{ loginBlocked: true, reconnecting: true }, '暂停托管', '开始挂机'],
+    [{ loginBlocked: true, reconnecting: true, looping: true }, '暂停托管', '开始挂机'],
+    [{ loginBlocked: true, looping: true }, '恢复托管', '开始挂机'],
     [{ state: 'CONNECTING' }, '暂停托管', '开始挂机'],
   ]) {
     const env = fixture([{ id: 'a', title: '甲', status }]);
@@ -593,6 +595,34 @@ await test('暂停挂机立即提交，连接和手动操作入口保持可用',
   assert.equal(env.node('account-pause').textContent, '暂停托管');
   assert.equal(env.node('production-plan-refresh').disabled, false);
   assert.equal(env.api.disconnected.has('a'), false);
+});
+
+await test('异地登录时页头开始挂机手动重连，保留自动重连开关对应的策略', async () => {
+  for (const status of [
+    { connected: false, looping: true, loginBlocked: true, reconnecting: true,
+      loginRecovery: { status: 'waiting', nextAttemptAt: fixedNow + 30000 } },
+    { connected: false, looping: true, loginBlocked: true, loginRecovery: { status: 'exhausted' } },
+  ]) {
+    const env = fixture([{ id: 'a', title: '甲', status }]);
+    const order = [];
+    env.onFlush = async () => { order.push('draft'); return true; };
+    env.onIntervalSave = async () => { order.push('interval'); return true; };
+    env.respond = async (route, record) => {
+      if (route === '/api/accounts/pause') {
+        order.push('start');
+        assert.deepEqual(record.payload, { confirm: true, paused: false, start: true });
+        env.serverAccounts[0].status = { connected: false, looping: true, loginBlocked: false, reconnecting: false, loginRecovery: null };
+        return env.serverAccounts[0].status;
+      }
+      return { accounts: env.serverAccounts };
+    };
+    assert.equal(env.node('loop-toggle').textContent, '开始挂机');
+    await env.node('loop-toggle').onclick(); await settle();
+    assert.deepEqual(order, ['draft', 'interval', 'start']);
+    assert.deepEqual(env.calls.filter(call => call.payload).map(call => call.route), ['/api/accounts/pause']);
+    assert.equal(env.errors.length, 0);
+    assert.equal(env.node('loop-toggle').textContent, '暂停挂机');
+  }
 });
 
 await test('暂停挂机后空闲连接仍可暂停托管，退出中也可断开', async () => {

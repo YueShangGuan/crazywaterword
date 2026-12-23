@@ -1,4 +1,5 @@
 import { natural, positive, table } from './activity-actions.mjs';
+import { toNumber } from './client.mjs';
 import { searchHomelandOrder } from './homeland-search.mjs';
 
 // Plan a complete order from existing pieces. Recipes come exclusively from
@@ -12,8 +13,19 @@ const orderNeeds = order => {
   for (const row of order.reqs) needs.set(row.pieceCfgId, (needs.get(row.pieceCfgId) ?? 0) + row.count);
   return needs;
 };
-export const sortHomelandOrders = orders => [...orders].sort((a, b) => Number(b.orderType === 1) - Number(a.orderType === 1)
-  || (Number(a.expireTs) || Infinity) - (Number(b.expireTs) || Infinity) || a.slot - b.slot);
+const expiryOf = order => order?.expireTs == null ? 0 : toNumber(order.expireTs);
+export const BASKET_ORDER_REWARD = '活动26双旦_采摘篮';
+// v80 的 DispDualCombineOrder.activityReward 是订单额外奖励；只有正数量才算奖励是采摘篮。
+export const orderRewardsBasket = order => {
+  const reward = order?.activityReward;
+  if (!reward || reward.id !== BASKET_ORDER_REWARD) return false;
+  const num = reward.num == null ? 1 : toNumber(reward.num);
+  return Number.isSafeInteger(num) && num > 0;
+};
+export const sortHomelandOrders = (orders, preferBasketOrders = false) => [...orders].sort((a, b) =>
+  Number(preferBasketOrders && orderRewardsBasket(b)) - Number(preferBasketOrders && orderRewardsBasket(a))
+  || Number(b.orderType === 1) - Number(a.orderType === 1)
+  || (expiryOf(a) || Infinity) - (expiryOf(b) || Infinity) || a.slot - b.slot);
 
 // Minimum free-cell requirement for an expression tree. Withdrawals occupy a
 // cell and each merge frees one. Schedule independent branches before taking
@@ -134,7 +146,8 @@ export function homelandMergeModel(config, state, takeWarehouse = false, warehou
     remember(piece);
     if (takeWarehouse) add(stock, { ...piece, location: 'warehouse' });
   }
-  const active = sortHomelandOrders(state.orders).filter(order => !(Number(order.expireTs) > 0 && Number(order.expireTs) <= state.now));
+  const active = sortHomelandOrders(state.orders, state.preferBasketOrders === true)
+    .filter(order => !(expiryOf(order) > 0 && expiryOf(order) <= state.now));
   const requests = active.map(order => ({ order, needs: orderNeeds(order), reserved: [], missing: [] }));
   // Keep final-product reservations stable while pieces move between board and
   // warehouse. Preferring the board here would swap equal products on every

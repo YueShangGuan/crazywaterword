@@ -698,6 +698,7 @@ export function planMerchant(config, event, state, market, radar, time, visited 
     if (!safe(gain)) return null;
     return { batch, ...estimated, price, gain, space: batch.num * definitions.get(batch.goodsId).capacity };
   };
+  const soldOutOffers = new Set(), stockedOffers = new Set();
   const offersAt = (port, reset, reference) => market.goods.flatMap(quote => {
     if (quote.goodsId === shortage || quote.goodsId === port.specGoodsId) return [];
     const definition = definitions.get(quote.goodsId), target = definition && estimate(definition, port);
@@ -711,6 +712,7 @@ export function planMerchant(config, event, state, market, radar, time, visited 
       if ((expectedPrice - quote.price) * 100 < settings.minPurchaseReturnPercent * quote.price) return [];
     }
     const available = definition.maxCount - quote.stock;
+    if (!reset && !reference) (available > 0 ? stockedOffers : soldOutOffers).add(quote.goodsId);
     const count = reset ? definition.maxCount + (strict && quote.goodsId === specialty ? available : 0) : available;
     if (!positive(count)) return [];
     const profitBasis = (expectedPrice - quote.price) * (10000 + ship.profitMargin);
@@ -852,6 +854,10 @@ export function planMerchant(config, event, state, market, radar, time, visited 
     (strict && (Number(b.port.cityId === options.preferredPort) - Number(a.port.cityId === options.preferredPort))) ||
     b.rank - a.rank || byOutcome(a, b) || b.released - a.released || b.matched - a.matched || a.port.cityId - b.port.cityId);
   const routes = buildRoutes(routeSlots), best = routes[0];
+  if (options.diagnostics) {
+    options.diagnostics.soldOutGoods = [...soldOutOffers].sort((a, b) => a - b);
+    options.diagnostics.soldOut = soldOutOffers.size > 0 && stockedOffers.size === 0;
+  }
   const bestHold = routes.find(route => route.batches.length || route.purchases.length);
   const sales = [];
   for (const batch of player.goods) {

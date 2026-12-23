@@ -12,6 +12,7 @@ import { MERCHANT_PROFIT_GOAL, merchantFreeTrips, merchantSprintTrips } from './
 import { resolveMerchantIntel } from './merchant-intel.mjs';
 import { visibleGuildVoyages, merchantStockPressure } from './merchant-competition.mjs';
 import { merchantFingerprint as fingerprint, merchantSpeedMatches, merchantSpeedVoyageEnded } from './merchant-action-state.mjs';
+import { merchantStockoutUntil } from './merchant-stockout.mjs';
 
 export { merchantSpeedMatches };
 
@@ -133,6 +134,8 @@ export function planMerchantSpeed(config, event, state, radar, stock, settings, 
   const wait = reason => ({ kind: 'wait', reason });
   if (settings?.autoSpeedUp !== true) return none('未开启商会指针加速');
   if (!windowOpen(event, time) || state?.period !== event.period) return none('海商王本期未开放');
+  if (natural(options.stockoutUntil) && options.stockoutUntil > time)
+    return none('到港售罄，停针冷却至 ' + clockLabel.format(options.stockoutUntil * 1000) + '，改为自然航行');
   const target = Math.min(MERCHANT_PROFIT_GOAL, settings.profitLimit > 0 ? settings.profitLimit : Infinity);
   if (!natural(state.player?.profit)) return wait('本期累计利润未同步，保留指针');
   const remaining = target - state.player.profit;
@@ -625,6 +628,7 @@ export async function runMerchantSpeed(client, config, ctx, event, state, freePo
       closingPointers: departure?.accelerationRequired,
       ...(ports && { knownShortagePorts: knownShortagePorts(ports) }),
       plannedOpening: departure?.plannedOpening, counter,
+      stockoutUntil: merchantStockoutUntil(records, event, state.cargo.cityId, clock(client)),
       periodRemaining: merchantPeriodPointers(all, event, settings, freePointers, stock?.get(pointer) ?? 0),
       marketHistory: records.find(record => record.details?.merchantJournal?.event?.startTime === event.startTime &&
         record.details.merchantJournal.event.period === event.period)?.details.merchantJournal.snapshots?.map(entry => ({

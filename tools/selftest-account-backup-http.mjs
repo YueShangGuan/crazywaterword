@@ -21,6 +21,7 @@ const source = [make('shared'), make('shared', 'alipay'), make('shared', 'douyin
 source[0].automation.tasks = { mail: false };
 source[0].automation.everySeconds = 21;
 source[0].automation.loginRecovery = { status: 'waiting', secret: 'runtime-only' };
+source[0].phone = '13800138000';
 saveStore({ version: 1, activeId: source[1].id, accounts: source });
 let custom = defaultSettings();
 custom.loop.everySeconds = 37;
@@ -54,6 +55,7 @@ try {
       assert.equal(account.loginFrameHex, 'abcd');
       assert.equal(Object.hasOwn(account, 'settings'), false);
       assert.equal(Object.hasOwn(account, 'automation'), false);
+      assert.equal(account.phone, account.id === source[0].id ? '13800138000' : undefined);
     }
     for (const includeSettings of [false, true]) {
       const single = await api('accounts/export', { id: source[1].id, includeSettings });
@@ -118,6 +120,7 @@ try {
     assert.equal(loadStore().activeId, unrelated.id);
     assert.equal(loadStore().accounts.length, 4);
     assert.deepEqual(loadStore().accounts.find(row => row.id === existing.id).automation, automationBeforeImport);
+    assert.equal(loadStore().accounts.find(row => row.id === source[0].id).phone, '13800138000', '账号导出导入保留 APP 手机号');
     assert.deepEqual(loadAutomationSettings(existing.id).settings, local);
     assert.equal(loadAutomationSettings(source[1].id).revision, 0);
     assert.equal(loadStore().accounts.find(row => row.id === source[1].id).automation.autoStart, false);

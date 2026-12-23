@@ -229,14 +229,18 @@ await check('城战时间、开服、合服、联盟和有效宣战目标均需�
   ];
   for (const change of changes) { const f = warForgeFixture(), s = warForgeSettings(); change(f); await warRun(f, s); assert.equal(f.client.writes.length, 0); }
 });
-await check('联盟集结目标优先，指定城市不能越过场景或宣战范围', async () => {
+await check('联盟集结目标优先，指定城市只在原策略范围内生效，失效时按兜底改选联盟有效目标', async () => {
   const f = warForgeFixture(), s = warForgeSettings();
   s.cityWar.targetPriority = 'original';
   f.state.war.declarations.push({ attackGuildIdx: 7, defenceGuildIdx: 8, cityId: 3 });
   assert((await warPlan(f, s)).actions.every(row => row.cityId === 2));
   s.cityWar.targetMode = 'selected'; s.cityWar.cityRefs = ['1:3'];
   assert((await warPlan(f, s)).actions.every(row => row.cityId === 3));
-  s.cityWar.cityRefs = ['2:2']; assert.equal((await warPlan(f, s)).actions.length, 0);
+  s.cityWar.cityRefs = ['2:2'];
+  s.cityWar.fallbackAttackPriority = 'original';
+  const fallback = await warPlan(f, s);
+  assert(fallback.actions.length > 0);
+  assert(fallback.actions.every(row => row.cityId === 2 && row.role === 'attack' && row.fallback === true));
 });
 await check('不抢占行军战斗维修排队巨轮驻外矿场或其他角色舰队', async () => {
   const changes = [f=>{f.state.fleets[0].state=2;}, f=>{f.state.fleets[0].state=3;}, f=>{f.state.fleets[0].state=4;}, f=>{f.state.fleets[0].state=5;},

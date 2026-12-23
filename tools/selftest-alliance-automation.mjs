@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-alliance-auto-'));
 process.env.CW_DATA_DIR = root;
-const { createUsageLedger, defaultSettings } = await import('../src/automation-settings.mjs');
+const { createUsageLedger, defaultSettings, settingsCatalog } = await import('../src/automation-settings.mjs');
 const { surveyBaseAutomation, baseDemands } = await import('../src/base-automation.mjs');
 const { runAllianceAutomation, allianceRecruitDemand, readAllianceRecruitDemand, allianceExchangeMaterial } = await import('../src/alliance-automation.mjs');
 const { guildMutualFixture } = await import('./fixtures/guild-mutual.mjs');
@@ -380,6 +380,15 @@ try {
     const connected = f.client.request;
     f.client.request = async (name, ...args) => { if (name === 'UpgradeGuildTechRequest') throw Object.assign(Error('尚未发送'), { notSent: true }); return connected(name, ...args); };
     await f.run(); assert.equal(f.ledger.snapshot().counters.allianceTech, 1); assert.equal(f.ledger.snapshot().uncertain, 0);
+    // 旧赛季的勾选项不会命中当前赛季科技，必须明确提示重新选择，不能显示成“科技点不足”。
+    f.settings.alliance.techIds = ['10103', '3030103']; f.reports.length = 0;
+    await f.run(); assert.equal(writes, 1);
+    assert.ok(f.reports.some(row => row.key === 'allianceTech' && /所选科技均不属于当前赛季（S2）/.test(row.reason ?? '')),
+      JSON.stringify(f.reports));
+    // 同名科技跨赛季很多，选项必须带赛季和类型才能让用户选对。
+    const techOptions = settingsCatalog(actual).guildTech;
+    assert.equal(techOptions.find(row => row.value === '4010103').label, '科技点产量（S4·世界）');
+    assert.equal(techOptions.find(row => row.value === '4030103').label, '科技点产量（S4·职级世界）');
   });
   console.log(`${passed}/${passed} 联盟自动化测试通过`);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

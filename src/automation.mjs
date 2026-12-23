@@ -1,3 +1,5 @@
+import { doubleDanTaskLabels } from './double-dan-tasks.mjs';
+
 // All tasks start disabled. Only explicit saved choices enable an account's
 // schedule; adding a task must never silently opt existing accounts into it.
 export const defaultCompassSpinCount = 10;
@@ -44,12 +46,21 @@ export const automationTasks = [
   ['equipmentCollect', '装备制造自动领取', '英雄', false],
   ['equipmentCraft', '装备制造自动续产', '英雄', false],
   ['worldOnlineRewards', '领取城战在线奖励', '联盟', false],
+  ['onlineGiftRewards', '领取在线礼包', '领奖', false],
   ['weekHeroStar', '升星达标奖励', '周期活动', false],
   ['festivalSign', '酆都诡事每日签到（不补签）', '限时活动', false],
   ['festivalFreeGift', '酆都诡事每日免费特惠', '限时活动', false],
   ['festivalActive', '联动活动活跃档位奖励', '限时活动', false],
   ['festivalGifts', '联动活动每日免费礼包', '限时活动', false],
   ['snowballFree', '走江踏浪免费礼包与通行证奖励', '限时活动', false],
+  ['doubleDanSign', doubleDanTaskLabels.doubleDanSign, '限时活动', false],
+  ['doubleDanActive', doubleDanTaskLabels.doubleDanActive, '限时活动', false],
+  ['doubleDanDeal', doubleDanTaskLabels.doubleDanDeal, '限时活动', false],
+  ['doubleDanKoi', doubleDanTaskLabels.doubleDanKoi, '限时活动', false],
+  ['doubleDanParty', doubleDanTaskLabels.doubleDanParty, '限时活动', false],
+  ['doubleDanPartyPass', doubleDanTaskLabels.doubleDanPartyPass, '限时活动', false],
+  ['doubleDanWish', doubleDanTaskLabels.doubleDanWish, '限时活动', false],
+  ['doubleDanPlant', doubleDanTaskLabels.doubleDanPlant, '限时活动', false],
   ['weekLotterySpin', '周抽奖使用周转盘币（每轮最多 10 次）', '周期活动', false],
   ['weekCharge', '累计充值已达标奖励', '周期活动', false],
   ['weekChipFree', '芯片活动免费礼包', '周期活动', false],

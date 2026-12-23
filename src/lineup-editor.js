@@ -1,5 +1,7 @@
 // Saved formations and editor drafts belong to an account, including in-flight requests.
 const savedLineupAccounts = new Map();
+// 与 src/saved-lineups.mjs 的 RECOMMEND_LINEUP_ID 一致：主线“极限闯关阵容”哨兵值。
+const RECOMMEND_LINEUP_ID = 'recommend';
 let lineupModal = null;
 let lineupSource = 'game';
 let gamePageConnection = '';
@@ -161,11 +163,51 @@ function gameLineupCard(account, state, target, title) {
   return card;
 }
 
+// 角色海兽列表只在编辑器/游戏阵容读取后可用；未知（未读取或舰队范围）时返回 null，
+// 此时不做海兽归属判断，仍由挑战执行时的后端校验兜底。
+function lineupRolePets(account) {
+  const pets = savedLineupState(account)?.editor?.pets;
+  return Array.isArray(pets) && pets.length ? pets : null;
+}
+
+function lineupPetUnavailable(formation, pets) {
+  const petUid = String(formation?.petUid || '0');
+  return !!Array.isArray(pets) && petUid !== '0' && !pets.some(pet => pet.uid === petUid);
+}
+
 function configuredLineupId(account, key) {
   const state = savedLineupState(account);
-  if (state.bindingPending.has(key)) return state.bindingPending.get(key).value;
+  const pending = state.bindingPending.get(key);
+  // 主线与副本选择都保存为列表，这里返回单值镜像（首条或哨兵值）。
+  if (pending) return Array.isArray(pending.value) ? pending.value[0] ?? '' : pending.value;
   return key === 'mainline' ? state.saved?.mainlinePresetId || ''
     : state.saved?.trialPresets?.find(binding => 'trial:' + binding.raidId === key)?.presetId || '';
+}
+
+// 主线/副本选择保存为列表（唯一真源）：[] 使用游戏当前阵容，主线额外支持
+// ['recommend'] 极限闯关阵容（独占值），其余为预设编号；多条时挑战按顺序轮换。
+// 旧存档只有单个 presetId/mainlinePresetId 时换算成单元素列表。
+function configuredMainlineLineupIds(account) {
+  const state = savedLineupState(account);
+  const pending = state.bindingPending.get('mainline');
+  if (pending) return pending.value;
+  const saved = state.saved;
+  if (Array.isArray(saved?.mainlinePresetIds)) return saved.mainlinePresetIds;
+  const legacy = saved?.mainlinePresetId;
+  return legacy ? [legacy] : [];
+}
+
+function configuredTrialLineupIds(account, raidId) {
+  const state = savedLineupState(account);
+  const pending = state.bindingPending.get('trial:' + raidId);
+  if (pending) return pending.value;
+  const binding = state.saved?.trialPresets?.find(item => item.raidId === String(raidId));
+  if (Array.isArray(binding?.presetIds)) return binding.presetIds;
+  return binding?.presetId ? [binding.presetId] : [];
+}
+
+function selectedLineupIds(mode, raidId) {
+  return mode === 'mainline' ? configuredMainlineLineupIds(current) : configuredTrialLineupIds(current, raidId);
 }
 
 function selectedLineupId(mode, raidId) {
@@ -200,17 +242,19 @@ function saveChallengeLineup(account, key, value) {
         for (let attempt = 0; attempt < 2; attempt++) {
           const latest = await lineupRequest('/api/lineup-presets', account);
           adoptSavedLineups(state, latest);
-          let mainlinePresetId = latest.mainlinePresetId || '';
-          const trials = new Map((latest.trialPresets || []).map(binding => [binding.raidId, binding.presetId]));
+          let mainlinePresetIds = Array.isArray(latest.mainlinePresetIds) ? latest.mainlinePresetIds
+            : latest.mainlinePresetId ? [latest.mainlinePresetId] : [];
+          const trials = new Map((latest.trialPresets || [])
+            .map(binding => [binding.raidId, binding.presetIds ?? (binding.presetId ? [binding.presetId] : [])]));
           for (const [mode, choice] of changes) {
-            if (mode === 'mainline') mainlinePresetId = choice.value;
-            else if (choice.value) trials.set(mode.slice(6), choice.value);
+            if (mode === 'mainline') mainlinePresetIds = choice.value;
+            else if (choice.value.length) trials.set(mode.slice(6), choice.value);
             else trials.delete(mode.slice(6));
           }
           try {
             const data = await lineupRequest('/api/lineup-presets/bind', account, {
-              revision: latest.revision, mainlinePresetId,
-              trialPresets: [...trials].map(([raidId, presetId]) => ({ raidId, presetId })),
+              revision: latest.revision, mainlinePresetIds,
+              trialPresets: [...trials].map(([raidId, presetIds]) => ({ raidId, presetIds })),
             });
             adoptSavedLineups(state, data);
             state.bindingError = '';
@@ -234,10 +278,16 @@ function saveChallengeLineup(account, key, value) {
   return state.bindingSave;
 }
 
-function fillLineupSelect(select, presets, value) {
+// 海盗首杀等舰队场景仍用单选下拉（出战阵容跟随舰队，不做多选轮换）。
+function fillLineupSelect(select, presets, value, { pets = null } = {}) {
   select.replaceChildren();
   select.add(new Option('使用游戏当前阵容', ''));
-  for (const preset of presets) select.add(new Option(preset.name, preset.id));
+  for (const preset of presets) {
+    const unusable = lineupPetUnavailable(preset.formation, pets);
+    const option = new Option(preset.name + (unusable ? ' · 海兽不属于当前角色' : ''), preset.id);
+    option.disabled = unusable;
+    select.add(option);
+  }
   if (value && !presets.some(preset => preset.id === value)) {
     select.add(new Option('已删除的阵容，请重新选择', value));
   }
@@ -245,37 +295,112 @@ function fillLineupSelect(select, presets, value) {
   select.lineupPreviewUpdate?.();
 }
 
-function createLineupPreviewButton(account, select) {
+function createLineupSelect(account, mode, raidId) {
+  const key = mode === 'trial' ? 'trial:' + raidId : 'mainline';
+  return createLineupPicker(account, {
+    key, recommend: mode === 'mainline',
+    name: mode === 'trial' ? '试炼挑战阵容' : '主线挑战阵容',
+    readIds: () => mode === 'mainline' ? configuredMainlineLineupIds(account) : configuredTrialLineupIds(account, raidId),
+    readPresets: () => savedLineupState(account).saved?.presets || [],
+    writeIds: ids => { void saveChallengeLineup(account, key, ids); },
+  });
+}
+
+// 主线/副本挑战阵容多选：''（使用游戏当前阵容）与主线的 'recommend'（极限闯关阵容）
+// 是独占值，其余预设可多选；多选时挑战按顺序轮换，失败达到次数自动换下一条
+// （与极限闯关记录一致）。设置页共用此组件，通过 readIds/readPresets/writeIds
+// 接入各自的数据与保存路径。
+function createLineupPicker(account, { key, recommend = false, name = '挑战阵容', readIds, readPresets, writeIds, disabled = () => false }) {
+  const root = el('details', 'config-multi lineup-multi');
+  root.dataset.lineupAccount = account;
+  root.dataset.lineupMode = key;
+  root.dataset.lineupPicker = 'true';
+  const summary = el('summary', 'lineup-multi-summary');
+  summary.setAttribute('aria-label', name);
+  const panel = el('div', 'config-multi-panel');
+  const list = el('div', 'config-option-list');
+  let disabledNow = false;
+  const paint = () => {
+    const presets = readPresets() || [], ids = readIds() || [];
+    const pets = lineupRolePets(account);
+    const known = new Set(presets.map(preset => preset.id));
+    const nameOf = id => id === RECOMMEND_LINEUP_ID ? '极限闯关阵容'
+      : presets.find(preset => preset.id === id)?.name || '已删除的阵容，请重新选择';
+    clear(list);
+    const options = [
+      { value: '', label: '使用游戏当前阵容', checked: !ids.length },
+      ...(recommend ? [{ value: RECOMMEND_LINEUP_ID, label: '极限闯关阵容', checked: ids.length === 1 && ids[0] === RECOMMEND_LINEUP_ID }] : []),
+      ...presets.map(preset => ({ value: preset.id, label: preset.name, checked: ids.includes(preset.id),
+        unusable: lineupPetUnavailable(preset.formation, pets) })),
+      ...ids.filter(id => id !== RECOMMEND_LINEUP_ID && !known.has(id)).map(id => ({ value: id, label: nameOf(id), checked: true })),
+    ];
+    for (const option of options) {
+      const row = el('label', 'config-option');
+      const input = el('input');
+      input.type = 'checkbox'; input.checked = option.checked;
+      input.disabled = disabledNow || disabled() || option.unusable;
+      input.setAttribute('aria-label', option.label + (option.unusable ? '（海兽不属于当前角色）' : ''));
+      input.onchange = () => {
+        if (input.disabled) return;
+        const current = readIds() || [];
+        // onchange 时复选框已翻转，必须读 input.checked 而不是绘制时的快照。
+        const toggle = input.checked;
+        let next;
+        if (option.value === '') {
+          // 「使用当前阵容」是清空入口：勾选清空全部，已空时取消勾选不产生多余保存。
+          if (!toggle) return;
+          next = [];
+        } else if (option.value === RECOMMEND_LINEUP_ID) next = toggle ? [RECOMMEND_LINEUP_ID] : [];
+        else if (toggle) next = [...new Set([...current.filter(id => id !== RECOMMEND_LINEUP_ID), option.value])];
+        else next = current.filter(id => id !== option.value);
+        writeIds(next);
+        paint();
+      };
+      row.append(input, el('span', '', option.label + (option.unusable ? ' · 海兽不属于当前角色' : '')));
+      list.append(row);
+    }
+    summary.textContent = ids.length ? ids.map(nameOf).slice(0, 2).join('、')
+      + (ids.length > 2 ? ' 等 ' + ids.length + ' 条' : '') + (ids.length > 1 ? ' · 轮换' : '')
+      : '使用游戏当前阵容';
+  };
+  root.refreshPick = paint;
+  root.lineupIds = readIds;
+  panel.append(list);
+  root.append(summary, panel);
+  Object.defineProperty(root, 'disabled', {
+    get: () => disabledNow,
+    set: value => { disabledNow = !!value; paint(); },
+  });
+  paint();
+  return root;
+}
+
+function createLineupPreviewButton(account, picker, { recommend = false } = {}) {
   const button = smallButton('查看');
   button.setAttribute('aria-label', '查看所选阵容');
   const update = () => {
-    const exists = savedLineupState(account).saved?.presets.some(preset => preset.id === select.value);
-    button.disabled = account !== current || !select.value || !exists;
-    button.title = select.value && !exists ? '该阵容已删除，请重新选择' : '';
+    const ids = picker.lineupIds() || [], presets = savedLineupState(account).saved?.presets || [];
+    const exists = id => (recommend && id === RECOMMEND_LINEUP_ID) || presets.some(preset => preset.id === id);
+    button.disabled = account !== current || picker.disabled || !ids.length || !ids.every(exists);
+    button.title = !button.disabled || !ids.length ? '' : '所选阵容已删除，请重新选择';
   };
-  select.addEventListener('change', update);
-  select.lineupPreviewUpdate = update;
-  button.onclick = () => { if (!button.disabled) void openSavedLineupViewer(account, select.value); };
+  picker.lineupPreviewUpdate = update;
+  button.onclick = () => {
+    if (button.disabled) return;
+    const ids = picker.lineupIds() || [];
+    if (ids.length === 1 && ids[0] === RECOMMEND_LINEUP_ID) void openStageRecommendViewer(account);
+    else if (ids.length === 1) void openSavedLineupViewer(account, ids[0]);
+    else void openSavedLineupSetViewer(account, ids);
+  };
   update();
   return button;
 }
 
-function createLineupSelect(account, mode, raidId) {
-  const select = el('select', 'saved-lineup-select');
-  const key = mode === 'trial' ? 'trial:' + raidId : 'mainline';
-  select.dataset.lineupAccount = account;
-  select.dataset.lineupMode = key;
-  select.setAttribute('aria-label', mode === 'trial' ? '试炼挑战阵容' : '主线挑战阵容');
-  fillLineupSelect(select, savedLineupState(account).saved?.presets || [], configuredLineupId(account, key));
-  select.onchange = () => saveChallengeLineup(account, key, select.value);
-  return select;
-}
-
 function updateManualLineupSelects(account) {
-  const state = savedLineupState(account), presets = state.saved?.presets || [];
-  for (const select of document.querySelectorAll('select[data-lineup-mode]')) {
-    if (select.dataset.lineupAccount !== account) continue;
-    fillLineupSelect(select, presets, configuredLineupId(account, select.dataset.lineupMode));
+  const state = savedLineupState(account);
+  for (const picker of document.querySelectorAll('[data-lineup-picker="true"]')) {
+    if (picker.dataset.lineupAccount !== account) continue;
+    picker.refreshPick?.(); picker.lineupPreviewUpdate?.();
   }
   for (const node of document.querySelectorAll('[data-lineup-choice-status]')) {
     if (node.dataset.lineupChoiceStatus === account) paintLineupChoiceStatus(node, state);
@@ -310,7 +435,7 @@ async function refreshSavedLineups(account = current) {
     if (clearedReadError) { state.message = ''; state.error = false; }
     state.readError = '';
     const unchanged = JSON.stringify(state.saved) === JSON.stringify(data);
-    const contentUnchanged = state.saved && ['presets', 'catalog', 'mainlinePresetId', 'trialPresets']
+    const contentUnchanged = state.saved && ['presets', 'catalog', 'mainlinePresetId', 'mainlinePresetIds', 'trialPresets']
       .every(key => JSON.stringify(state.saved[key]) === JSON.stringify(data[key]));
     adoptSavedLineups(state, data);
     if (account !== current) return;
@@ -433,9 +558,13 @@ function renderSavedLineups(account) {
     info.append(title, el('p', 'dim', lineupFormationLabel(preset.formation, catalog)));
     const petUid = String(preset.formation.petUid || '0');
     if (petUid !== '0') {
-      const pet = catalog?.pets?.find(item => String(item.uid) === petUid);
-      const petInfo = el('p', 'dim', pet ? '海兽 · ' + pet.name : '携带海兽');
-      petInfo.title = '海兽 UID ' + petUid;
+      const rolePets = lineupRolePets(account);
+      const pet = rolePets?.find(item => String(item.uid) === petUid)
+        || catalog?.pets?.find(item => String(item.uid) === petUid);
+      const unusable = lineupPetUnavailable(preset.formation, rolePets);
+      const petInfo = unusable ? el('p', 'lineup-restriction', '海兽不属于当前角色，阵容不可用')
+        : el('p', 'dim', pet ? '海兽 · ' + pet.name : '携带海兽');
+      if (pet) petInfo.title = '海兽 UID ' + petUid;
       info.append(petInfo);
     }
     const actions = el('div', 'saved-lineup-row-actions'), edit = smallButton('编辑'), remove = component('ui-saved-lineup-delete');
@@ -541,9 +670,10 @@ async function loadLineupEditorData(account) {
     if (serial !== state.editorSerial) return;
     state.editor = data; state.editorScope = scope;
     if (Array.isArray(data.presets)) {
-      const { presets, mainlinePresetId, trialPresets, revision, recovery, trialRaids } = data;
+      const { presets, mainlinePresetId, mainlinePresetIds, trialPresets, revision, recovery, trialRaids } = data;
       adoptSavedLineups(state, { ...state.saved, presets, revision, recovery,
         mainlinePresetId: mainlinePresetId ?? state.saved?.mainlinePresetId ?? '',
+        mainlinePresetIds: mainlinePresetIds ?? state.saved?.mainlinePresetIds ?? [],
         trialPresets: trialPresets ?? state.saved?.trialPresets ?? [],
         trialRaids: trialRaids ?? state.saved?.trialRaids ?? [] });
     }
@@ -595,6 +725,92 @@ async function openLineupViewer(account, { presetId, buildingId, fleetName, flee
     if (lineupModal !== modal || account !== current) return;
     message.textContent = error.message;
   }
+}
+
+// 极限闯关推荐记录：同一弹窗内切换查看三条记录的阵型与站位。
+async function openStageRecommendViewer(account) {
+  if (account !== current) return;
+  const modal = openLineupDialog(account, 'viewer', RECOMMEND_LINEUP_ID);
+  const loading = el('section', 'lineup-editor lineup-viewer');
+  const heading = el('div', 'lineup-editor-heading'), title = el('h3', '', '极限闯关记录');
+  title.id = 'lineup-dialog-title';
+  heading.append(title, lineupDialogCloseButton('viewer'));
+  const message = el('p', 'lineup-viewer-message', '正在读取极限闯关记录…');
+  message.setAttribute('role', 'status');
+  loading.append(heading, message);
+  modal.body.append(loading); modal.dialog.showModal();
+  let records = [], catalog = null, index = 0;
+  const render = () => {
+    clear(modal.body);
+    const record = records[index];
+    const nav = el('div', 'lineup-editor-heading');
+    const heading = el('h3', '', '极限闯关记录 · 第 ' + (index + 1) + '/' + records.length + ' 条');
+    heading.id = 'lineup-dialog-title';
+    const prev = smallButton('上一条'), next = smallButton('下一条');
+    prev.disabled = index <= 0; next.disabled = index >= records.length - 1;
+    prev.onclick = () => { if (index > 0) { index--; render(); } };
+    next.onclick = () => { if (index < records.length - 1) { index++; render(); } };
+    nav.append(heading, prev, next, lineupDialogCloseButton('viewer'));
+    const status = el('p', record.usable ? 'lineup-viewer-message' : 'lineup-viewer-message warn',
+      record.usable ? record.name + ' · 战力 ' + record.power + ' · 可套用到当前关卡'
+        : record.name + ' · ' + (record.reason || '当前角色不可套用'));
+    status.setAttribute('role', 'status');
+    modal.body.append(nav, status);
+    // 即使阵型没匹配上，也把记录的原始站位画在棋盘上，便于人工核对。
+    const board = record.formation ?? (Array.isArray(record.slots) && record.slots.length
+      ? { presetId: 0, heroPositions: record.slots } : null);
+    if (board) {
+      renderLineupViewer(modal.body, { saved: { catalog }, editor: catalog },
+        { id: RECOMMEND_LINEUP_ID, name: record.formation ? record.name : record.name + ' · 原始站位', formation: board },
+        account, { showPet: false, displayCatalog: catalog });
+      // 导航行上已有关闭按钮，隐藏记录视图自带的重复关闭。
+      const footer = modal.body.querySelector('.lineup-viewer-footer');
+      if (footer) footer.hidden = true;
+    }
+  };
+  try {
+    const data = await lineupRequest('/api/stages/recommend-lineups', account);
+    if (lineupModal !== modal || account !== current) return;
+    records = Array.isArray(data.records) ? data.records : [];
+    catalog = data.catalog || { heroes: [], formations: [] };
+    if (!records.length) throw new Error('当前关卡没有极限闯关记录');
+    render();
+  } catch (error) {
+    if (lineupModal !== modal || account !== current) return;
+    message.textContent = error.message;
+    if (!message.isConnected) modal.body.prepend(message);
+  }
+}
+
+// 主线多阵容查看：同一弹窗内切换查看所选阵容的阵型与站位（与极限闯关记录一致）。
+function openSavedLineupSetViewer(account, ids) {
+  if (account !== current) return;
+  const state = savedLineupState(account);
+  const records = (ids || []).map(id => state.saved?.presets?.find(preset => preset.id === id)).filter(Boolean);
+  if (!records.length) return;
+  const modal = openLineupDialog(account, 'viewer', records[0].id);
+  const catalog = state.editor || state.saved?.catalog || { heroes: [], formations: [] };
+  let index = 0;
+  const render = () => {
+    clear(modal.body);
+    const record = records[index];
+    const nav = el('div', 'lineup-editor-heading');
+    const heading = el('h3', '', '挑战阵容 · 第 ' + (index + 1) + '/' + records.length + ' 条');
+    heading.id = 'lineup-dialog-title';
+    const prev = smallButton('上一条'), next = smallButton('下一条');
+    prev.disabled = index <= 0; next.disabled = index >= records.length - 1;
+    prev.onclick = () => { if (index > 0) { index--; render(); } };
+    next.onclick = () => { if (index < records.length - 1) { index++; render(); } };
+    nav.append(heading, prev, next, lineupDialogCloseButton('viewer'));
+    const status = el('p', 'lineup-viewer-message', record.name + ' · ' + lineupFormationLabel(record.formation, catalog));
+    status.setAttribute('role', 'status');
+    modal.body.append(nav, status);
+    renderLineupViewer(modal.body, state, record, account, { showPet: true });
+    // 导航行上已有关闭按钮，隐藏记录视图自带的重复关闭。
+    const footer = modal.body.querySelector('.lineup-viewer-footer');
+    if (footer) footer.hidden = true;
+  };
+  render();
 }
 
 function renderLineupViewer(host, state, preset, account, { showPet = true, capture = false, displayCatalog } = {}) {

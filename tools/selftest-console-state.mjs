@@ -62,11 +62,14 @@ test('延迟账号列表更新资料时保留已确认的新运行状态', () =>
 test('纯状态刷新保留账号顺序、当前选择和名称', () => {
   const { store, actions } = fixture();
   actions.selectAccount('b');
-  actions.mergeStatuses([{ id: 'a', title: '忽略名称', status: { paused: true }, lastSeen: { level: 20 } }, { id: 'new', status: {} }]);
+  actions.mergeStatuses([{ id: 'a', title: '忽略名称', status: { paused: true }, lastSeen: { level: 20 }, reloginRequired: true }, { id: 'new', status: {} }]);
   assert.deepEqual(store.getState().accountIds, ['a','b']);
   assert.equal(store.getState().currentAccountId, 'b');
   assert.equal(store.getState().accountsById.a.title, '主号');
   assert.equal(store.getState().accountsById.a.lastSeen.level, 20);
+  assert.equal(store.getState().accountsById.a.reloginRequired, true, '过期登录标记随状态刷新同步');
+  actions.mergeStatuses([{ id: 'a', status: { paused: true }, reloginRequired: false }]);
+  assert.equal(store.getState().accountsById.a.reloginRequired, false);
 });
 test('角色和挂机快照按账号隔离，切号不改变其他账号的数据', () => {
   const { store, actions } = fixture();

@@ -25,6 +25,11 @@ export function accountId(credential) {
   return ['douyin', 'douyin-mitm'].includes(credential.source) ? 'douyin:' + id : id;
 }
 
+export function normalizePhone(value) {
+  const phone = String(value ?? '').trim();
+  return /^1[3-9]\d{9}$/.test(phone) ? phone : null;
+}
+
 export function loginProfiles(store, credential) {
   const identity = accountId(credential);
   if (!identity) return store.accounts.filter(account => account.id === credential.id);
@@ -223,6 +228,7 @@ export function describeAccount(account, { active = false, hasSiblingRoles = fal
     addedAt: account.addedAt,
     lastSeen,
     active,
+    reloginRequired: account.automation?.reloginRequired === true,
     masked: {
       openId: mask(params.openId),
       token: mask(params.token),

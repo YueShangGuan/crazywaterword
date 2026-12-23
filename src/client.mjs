@@ -294,8 +294,9 @@ export class GameClient extends EventEmitter {
 
   // 有一部分请求服务端没有配套的 *Response，成功时静默，失败时只推一条 PromptResponse。
   // 这类请求用 sendWatch：发送后守着 prompt 一小段时间，守到了就是被拒，没守到就当作成功。
-  sendWatch(name, body, { window = 350, beforeSend } = {}) {
-    if (this.heldByRead()) return this.readGate.then(() => this.sendWatch(name, body, { window, beforeSend }));
+  // window:null 保留 watcher 直到调用方用 signal 取消；供后续定向查询确认成功的调用方使用。
+  sendWatch(name, body, { window = 350, beforeSend, signal } = {}) {
+    if (this.heldByRead()) return this.readGate.then(() => this.sendWatch(name, body, { window, beforeSend, signal }));
     // 插入的页面读取可能晚于操作复核；在真正发送前再检查暂停和确认时效。
     if (beforeSend) {
       try { beforeSend(); }
@@ -305,11 +306,24 @@ export class GameClient extends EventEmitter {
     this.sendOrder += 1;
     const seq = this.send(name, body);
     return new Promise((resolve, reject) => {
-      const watcher = { name, order, resolve, reject, timer: null };
-      watcher.timer = setTimeout(() => {
+      let settled = false;
+      const onAbort = () => finish(Object.assign(new Error('等待服务器拒绝提示已取消'), { watchCancelled: true }));
+      const cleanup = () => {
+        if (watcher.timer) clearTimeout(watcher.timer);
+        signal?.removeEventListener('abort', onAbort);
         this.watchers = this.watchers.filter((item) => item !== watcher);
-        resolve({ sent: seq, name });
-      }, window);
+      };
+      const finish = (error, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const watcher = { name, order, resolve: value => finish(null, value), reject: error => finish(error), timer: null };
+      if (signal?.aborted) { finish(Object.assign(new Error('等待服务器拒绝提示已取消'), { watchCancelled: true })); return; }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (window !== null) watcher.timer = setTimeout(() => finish(null, { sent: seq, name }), window);
       this.watchers.push(watcher);
     });
   }

@@ -1,6 +1,7 @@
 import { createSettingsHistory } from './settings-history.mjs';
 import { createGameChat } from './chat.mjs';
 import { createGameItems } from './items.mjs';
+import { createGameSupplies } from './supplies.mjs';
 import { autoRerollStatus, normalizeRequirements, startAutoReroll, stopAutoReroll } from './reroll-runner.mjs';
 import { planDiscountShop } from './discount-shop-automation.mjs';
 import { SHOP_CATALOG, createShopState, readShop, buyShopProduct, refreshDiscountShop } from './shops.mjs';
@@ -75,10 +76,11 @@ import { readHeroEquipment, equipHeroEmptySlots, enhanceHeroEquipment, uidText }
 import { readEquipmentCrafting, startEquipmentCraft, collectEquipmentCraft } from './equipment-crafting.mjs';
 import { readLineups, applyLineup, editorLineupRecommendations, readGameLineups, applyGameLineup } from './lineups.mjs';
 import { moveLeagueTeam, readManualLeagueOrder, recoverLeagueOrder } from './league-order.mjs';
-import { describePets, getLineupCatalog, normalizeFormation, readLineupEditor, validateLineupSettings } from './saved-lineups.mjs';
+import { RECOMMEND_LINEUP_ID, describePets, getLineupCatalog, normalizeFormation, readLineupEditor, validateLineupSettings } from './saved-lineups.mjs';
 import { readPetLevelRoster } from './pet-leveling.mjs';
 import { lineupRecoveryView, readLineupRuntime, recoverLineup } from './lineup-runtime.mjs';
 import { createLineupExecutor, lineupRole, selectedSavedLineup } from './lineup-execution.mjs';
+import { buildStageRecommendView } from './stage-recommend.mjs';
 import { lineupArt } from './lineup-art.mjs';
 import { pirateBoard } from './pirate-board.mjs';
 import { readGuild, readGuildMembers, claimGuildWelfare, claimMyGuildAid } from './guild.mjs';
@@ -118,6 +120,7 @@ import { createLogAccountLabels } from './log-accounts.mjs';
 import { operationLabels } from './operation-labels.mjs';
 import { automationTasks, retiredAutomationTasks, migratedAutomationTasks, defaultCompassSpinCount, maxCompassSpinCount, taskSettings, worldTaskKey, dailyTaskKey } from './automation.mjs';
 import { rewardSchedule } from './reward-schedule.mjs';
+import { createNotifier, evaluateTaskFailureStreaks, loadNotifySettings, notifyEvents, parseNotifySettings, saveNotifySettings, webhookFormats } from './notify.mjs';
 import { beijingDay, loadAutomationSettings, loadRecoverableAutomationSettings, settingsFile, defaultSettings, saveAutomationSettings, validateSettings, settingsCatalog, settingsFromNative, settingsFromLegacyNative, nativeTaskValues, applyNativeTask, hasExtraWork, createUsageLedger, exportAutomationSettings, importAutomationSettings, SettingsError, settingsUiRules } from './automation-settings.mjs';
 import { listedPlayerNames, knownListPlayerIds, rememberPlayerNames, prunePlayerNames, readWorldListPlayers } from './player-name-history.mjs';
 import { playerPowerText } from './opponent-power.mjs';
@@ -146,7 +149,7 @@ import { captureManualProductionMaterialState, refreshOrderMaterialSpends } from
 import { createStageTask } from './stages.mjs';
 import { createChallengeRun } from './challenge-automation.mjs';
 import { runAction } from './actions.mjs';
-import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, DATA_DIR } from './accounts.mjs';
+import { accountId, loadStore, saveStore, loginProfiles, matchingProfile, worldProfileId, upsertAccount, removeAccount, setActive, pickAccount, describeAccount, revealAccount, rememberSeen, normalizePhone, DATA_DIR } from './accounts.mjs';
 import { ACCOUNT_BACKUP_MAX_BYTES, exportAccountBackup, previewAccountImport, importAccountBackup } from './account-backup.mjs';
 import { startCapture, stopCapture, captureState, inspectCaptureRecovery, recoverCapture, DEFAULT_PROXY_PORT } from './capture.mjs';
 import { createPhoneLogin, loadDeviceProfile, saveDeviceProfile, DEVICE_PROFILE_PATH } from './phone-login.mjs';
@@ -156,6 +159,8 @@ import { iconIndex, atlasFile, itemIcon, resourceIcon, materialIcon, heroIcon, h
 
 const LOG_LIMIT = 400;
 const STREAM_BUFFER_LIMIT = 1024 * 1024;
+const OUTAGE_ALERT_ATTEMPT = 3;
+const TASK_FAILURE_ALERT_ROUNDS = 5;
 const RUN_VERSION = new Date().toISOString();
 const validSpinCount = count => Number.isSafeInteger(count) && count >= 1 && count <= maxCompassSpinCount;
 const merchantTaskKeys = ['merchantTrade', 'merchantRewards', 'tradeTasks'];
@@ -193,6 +198,7 @@ const STATE_TEXT = {
 
 export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recoveryDelayMs, resourceUpdates = false, resourceUpdater = null, protocol: protocolOverride, giftCodeUpdates = resourceUpdates,
   alipayLoginController = null, wechatLoginController = null,
+  notifyFetcher = fetch, notifyNow = Date.now,
   captureController = { startCapture, stopCapture, captureState, inspectCaptureRecovery, recoverCapture } } = {}) {
   host = normalizeConsoleHost(host);
   const consoleVersion = createConsoleVersion(PAGE);
@@ -223,6 +229,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
   const worldReads = new Map();
   let closing = false;
   let settingsWatchStarted = false;
+  const notifier = createNotifier({
+    fetcher: notifyFetcher,
+    now: notifyNow,
+    onError: message => emit(null, 'warn', '通知发送失败：' + message),
+  });
   const resources = resourceUpdater || (resourceUpdates ? createResourceUpdater({ onEvent: ({ level, message }) => emit(null, level, message) }) : null);
   // 先认证并查询已有区服角色，用户选择具体角色后再保存凭证。
   // 密码只用于当次请求；待保存凭证和待选账号只放在内存，十分钟后清理。
@@ -594,7 +605,15 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const label = existing?.label && existing.label !== existing.lastSeen?.nickname ? existing.label : choice.role.nickname || fallbackLabel;
     const { account, created } = upsertAccount(store, credential, { label });
     account.roleId = uidText(choice.role.id);
-    account.automation = { ...account.automation, autoStart: autoStartEnabled(account), loginBlocked: false, loginRecovery: null };
+    if (credential.source === 'phone') {
+      const phone = normalizePhone(credential.phoneAccount);
+      if (phone) account.phone = phone;
+    }
+    // 同一 APP 身份的登录凭证一起刷新，同账号其他角色的过期标记也一并清除。
+    for (const profile of loginProfiles(store, credential)) {
+      if (profile.automation?.reloginRequired) profile.automation = { ...profile.automation, reloginRequired: false };
+    }
+    account.automation = { ...account.automation, autoStart: autoStartEnabled(account), loginBlocked: false, loginRecovery: null, reloginRequired: false };
     rememberSeen(account, { ...choice.role, nickname: choice.role.nickname || '未命名角色', worldId: choice.role.worldId || choice.worldId });
     return { account, choice, created };
   }
@@ -706,6 +725,29 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
     }
     return entry;
+  }
+
+  // 通知只观察连接与任务状态；网络失败、限流和界面关闭都不能影响挂机或控制台。
+  function alertAccount(session, event, title, message) {
+    try {
+      const account = loadStore().accounts.find(item => item.id === session.id);
+      const name = account ? describeAccount(account).title : session.id;
+      void notifier.send(event, session.id, name + '：' + title, message).catch(error => {
+        emit(null, 'warn', '通知发送失败：' + error.message);
+      });
+    } catch (error) {
+      emit(null, 'warn', '通知发送失败：' + error.message);
+    }
+  }
+
+  function trackTaskFailureStreaks(session, summary) {
+    const results = [...summary.tasks.results, ...summary.dailies.results, ...summary.world.results];
+    const tracked = evaluateTaskFailureStreaks(session.failStreak, results, TASK_FAILURE_ALERT_ROUNDS);
+    session.failStreak = tracked.streak;
+    for (const alert of tracked.alerts) {
+      alertAccount(session, 'taskFailing', '自动任务连续失败',
+        alert.label + ' 已连续 ' + alert.count + ' 轮失败：' + alert.error);
+    }
   }
 
   function reportOperationStep(session, entry, level, message, scope) {
@@ -834,6 +876,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       appointmentJob: null,
       residentJobs: new Map(),
       progressionJobs: new Map(),
+      failStreak: new Map(),
       log: [],
       upgradeRevision: 0,
       logsCleared: null,
@@ -1397,7 +1440,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (name === 'SCPlayerExpUpdate' && session.client === instance && session.player && body.level > 0) {
         if (session.player.level !== body.level) {
           for (const key of ['adShop', 'afkAd', 'adSpeedUpProduce', 'adSpeedUpBuilding', 'adSpeedUpMuseum', 'weekPass', 'trialSweep', 'dailyRewards', 'chests',
-            'museumCollect', 'museumExplore', 'petCollect', 'petBreed', 'worldOnlineRewards', 'tradeTasks', 'seasonTasks',
+            'museumCollect', 'museumExplore', 'petCollect', 'petBreed', 'worldOnlineRewards', 'onlineGiftRewards', 'tradeTasks', 'seasonTasks',
             'museumRevenue', 'museumAchievements', 'heroGrowth', 'stageAuto', 'treasureLoot', 'comicDrama', 'tournamentDailyGift']) rewardSchedule(instance).clearTask(key);
         }
         session.player.level = body.level;
@@ -1412,11 +1455,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const data=activity?.subActivity?.find(sub=>sub.subActivityType===11)?.dailyActive;
         if(data)data.activeScore=body.activeScore;
       }
+      if (name === 'SCTradeOpen'
+        || (name === 'SCAllActivity' && (Object.hasOwn(body, 'trade') || !instance.protocol?.SCTradeOpen))) {
+        instance.tradeWindow = body.trade ? rewardData(body.trade) : null;
+      }
       if (name === 'SCAllActivity') {
         instance.openRankActivity = body.openRankActivity ? rewardData(body.openRankActivity) : null;
         instance.festivals = body.festivalActivities ?? [];
         instance.seriesSnapshotDay = Math.floor(((Date.now()+(instance.serverClockOffsetMs||0))/1000+28800)/86400);
-        instance.tradeWindow = body.trade ? rewardData(body.trade) : null;
         instance.beautyWindow = body.beauty ? rewardData(body.beauty) : null;
         trace(session, '节日活动目录 ' + JSON.stringify(instance.festivals.map(row => ({
           type: row.type, start: row.startTime, end: row.endTime, open: row.openTime, close: row.closeTime,
@@ -1618,6 +1664,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function scheduleLoginRecovery(session, waitStartedAt = Date.now()) {
     const attempts = session.loginRecovery?.attempts ?? 0;
+    const previousStatus = session.loginRecovery?.status;
     const policy = reconnectPolicy(session);
     if (!policy.autoReconnect) {
       saveLoginRecovery(session, { status: 'disabled', attempts, waitStartedAt, nextAttemptAt: null });
@@ -1625,7 +1672,11 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
     if (attempts >= policy.maxRetries) {
       saveLoginRecovery(session, { status: 'exhausted', attempts, waitStartedAt, nextAttemptAt: null });
-      emit(session, 'error', `自动重连已达到最大重试次数（${policy.maxRetries} 次），已停止重试`, { pauseChanged: true });
+      if (previousStatus !== 'exhausted') {
+        emit(session, 'error', `自动重连已达到最大重试次数（${policy.maxRetries} 次），已停止重试`, { pauseChanged: true });
+        alertAccount(session, 'disconnect', '自动重连失败',
+          `已尝试重连 ${attempts} 次，达到最大重试次数（${policy.maxRetries} 次），自动重连已停止。`);
+      }
       return;
     }
     const delay = reconnectDelayMs(session, attempts + 1, true);
@@ -1690,10 +1741,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           await connect(session, account, { loginRecoveryController: controller });
           if (!active()) break;
           if (!session.client?.connected || session.generation !== generation) throw Object.assign(new Error('连接尚未恢复'), { recoverable: true });
+          const attempts = session.loginRecovery?.attempts ?? state.attempts + 1;
           // 挂机完整一轮后才清零，防止刚登录又被顶号无限重试。
           saveLoginRecovery(session, session.loop.running || autoStartEnabled(account)
             ? { ...session.loginRecovery, status: 'connected' } : null, { loginBlocked: false });
           emit(session, 'state', '游戏连接已恢复', { pauseChanged: true });
+          alertAccount(session, 'recovered', '已恢复连接', `重连 ${attempts} 次后恢复。`);
           void startAutomaticLoop(session);
           return;
         } catch (error) {
@@ -1704,6 +1757,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           if (error.loginResponse || error.recoverable === false || ['protocol', 'login-rejected'].includes(cause)) {
             saveLoginRecovery(session, { ...session.loginRecovery, status: 'failed', error: error.message });
             emit(session, 'error', '自动重连已停止：' + error.message, { pauseChanged: true });
+            if (!error.loginResponse) {
+              alertAccount(session, 'disconnect', '自动重连失败', '自动重连已停止：' + error.message);
+            }
             break;
           }
           emit(session, 'warn', '自动重连暂未成功：' + error.message);
@@ -1714,6 +1770,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (active()) {
         saveLoginRecovery(session, { ...session.loginRecovery, status: 'failed', error: error.message });
         emit(session, 'error', '自动重连已停止：' + error.message, { pauseChanged: true });
+        if (!error.loginResponse) {
+          alertAccount(session, 'disconnect', '自动重连失败', '自动重连已停止：' + error.message);
+        }
       }
     }).finally(() => {
       if (session.loginRecoveryJob === job) {
@@ -1756,11 +1815,19 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       scheduleLoginRecovery(session);
       startLoginRecovery(session);
     }
+    if (kicked) {
+      alertAccount(session, 'kicked', '账号被顶号', policy.autoReconnect && !session.paused
+        ? '检测到账号在其他客户端登录，已按登录设置处理自动重连。'
+        : '检测到账号在其他客户端登录，已停止自动登录；需要时请手动恢复托管。');
+    }
     if (!loop.running || loop.controller?.signal.aborted) return;
     const recoverable = (kicked ? policy.autoReconnect : instance.closeReason !== 'protocol' && instance.closeReason !== 'login-rejected');
     loop.connectionFailure = { reason, recoverable };
     if (recoverable) loop.attemptController?.abort();
-    else stopLoop(session, reason + '，已停止挂机', { cancelRecovery: false, preserveAutoStart: true });
+    else {
+      stopLoop(session, reason + '，已停止挂机', { cancelRecovery: false, preserveAutoStart: true });
+      if (!kicked) alertAccount(session, 'loopError', '挂机异常停止', reason + '；无法自动重连，已停止挂机。');
+    }
   }
 
   // 每次连接把服务端给的昵称/等级/区服写回账号文件，账号列表里就能看到人话标记。
@@ -1892,12 +1959,23 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     session.connecting = connecting;
     try {
       const result = await connecting;
+      if (loadStore().accounts.find(row => row.id === session.id)?.automation?.reloginRequired) {
+        saveAutomation(session.id, { reloginRequired: false });
+      }
       if (explicitLogin && session.loginBlocked && session.client?.connected) {
         saveLoginRecovery(session, null, { loginBlocked: false });
         emit(session, 'state', '游戏连接已恢复', { pauseChanged: true });
       }
       return result;
     } catch (error) {
+      if (error.loginResponse) {
+        if (loginTimestampExpired(error)) {
+          saveAutomation(session.id, { reloginRequired: true });
+          emit(session, 'warn', '登录时间戳已过期，请在账号卡片点击「重新登录」', { reloginRequired: true, pauseChanged: true });
+        }
+        alertAccount(session, 'credential', '登录凭证可能已失效',
+          '服务器拒绝登录，请重新获取账号凭证后再开始挂机。' + (error.message ? '原因：' + error.message : ''));
+      }
       if (explicitLogin && error.productionSyncRetry && session.loginBlocked && !session.paused
         && session.generation === error.productionSyncGeneration) {
         saveAutomation(session.id, { loginBlocked: false });
@@ -1908,6 +1986,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     } finally {
       if (session.connecting === connecting) session.connecting = null;
     }
+  }
+
+  function loginTimestampExpired(error) {
+    const response = error?.loginResponse;
+    if (response?.result !== 2) return false;
+    return /timestamp\s*expired/i.test(String(response.errorMessage ?? error?.message ?? ''));
   }
 
   async function ensureConnected(session, account, options) {
@@ -2378,6 +2462,26 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         json({ result, ...resources.view(), protocol: protocolStatus() });
         return;
       }
+      if (route === 'GET /api/notify-settings') {
+        json({ settings: loadNotifySettings(), events: notifyEvents, formats: webhookFormats });
+        return;
+      }
+      if (route === 'POST /api/notify-settings') {
+        const payload = jsonBody();
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('无效的通知设置');
+        const saved = parseNotifySettings(payload.settings);
+        saveNotifySettings(saved);
+        emit(null, 'info', '消息提醒设置已保存（所有账号共用）');
+        json({ settings: saved, events: notifyEvents, formats: webhookFormats });
+        return;
+      }
+      if (route === 'POST /api/notify-settings/test') {
+        const result = await notifier.test();
+        if (result.failures.length) throw new Error(result.failures.join('；'));
+        emit(null, 'info', '测试消息提醒已发送');
+        json({ ok: true });
+        return;
+      }
       if (route === 'GET /api/settings') {
         const { session } = scoped_(parsed);
         const client=session.client;
@@ -2389,6 +2493,29 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           }); } catch { /* 读取失败保留上次已确认名单；从未同步时不展示虚构舰队。 */ }
         }
         json(settingsView(session));
+        return;
+      }
+      if (route === 'GET /api/usage/recovery') {
+        const { session } = scoped_(parsed);
+        json(usageFor(session).recoveryView());
+        return;
+      }
+      if (route === 'POST /api/usage/recovery/resolve') {
+        const payload = jsonBody();
+        needConfirm(payload);
+        if (!payload || typeof payload.id !== 'string' || !payload.id || payload.id.length > 128
+          || typeof payload.token !== 'string' || !/^[a-f0-9]{32}$/.test(payload.token)
+          || !['archive', 'not-executed', 'cancel-unsent'].includes(payload.action)
+          || (payload.reason !== undefined && (typeof payload.reason !== 'string' || payload.reason.length > 200))) {
+          throw new Error('待确认记录参数无效');
+        }
+        const { session } = scoped_(parsed);
+        if (session.loop.running) throw new Error('请先暂停挂机并等待当前任务结束，再处理待确认记录');
+        const ledger = usageFor(session);
+        const result = ledger.resolveUncertain(payload.id, { token: payload.token, action: payload.action, reason: payload.reason });
+        const actionLabel = { archive: '已归档未知记录并解除旧操作锁', 'not-executed': '已按人工确认未执行释放', 'cancel-unsent': '已取消明确未发送的预留' }[payload.action];
+        emit(session, 'warn', actionLabel + '：' + result.label, { ledgerRecovery: { action: payload.action, id: payload.id } });
+        json({ result, recovery: ledger.recoveryView() });
         return;
       }
       if (route === 'GET /api/season/merit-settings' || route === 'POST /api/season/merit-settings') {
@@ -2752,14 +2879,21 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const { session } = scoped_(parsed);
         const payload = jsonBody();
         const options = { catalog: settingsCatalog(loadConfigSafe({ allowStale: true })) };
-        const settings = payload.document ? importAutomationSettings(payload.document, options) : validateSettings(payload.settings, options);
+        let settings = payload.document ? importAutomationSettings(payload.document, options) : validateSettings(payload.settings, options);
+        if (payload.document) {
+          // 阵容是角色专属数据（海兽编号按角色存在），导入文件不替换当前账号的阵容组。
+          settings = { ...settings, lineups: structuredClone(settingsView(session).settings.lineups) };
+        } else {
+          // 导出同理剔除角色阵容，配置文件在账号之间复制时不会带走阵容。
+          settings = { ...settings, lineups: validateLineupSettings({}) };
+        }
         json({ settings, revision: session.preferencesRevision, document: exportAutomationSettings(settings) });
         return;
       }
       if (route === 'GET /api/settings/export') {
         const { session } = scoped_(parsed);
         res.setHeader('content-disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('疯狂水世界-游戏配置.json'));
-        json(exportAutomationSettings(settingsView(session).settings));
+        json(exportAutomationSettings({ ...settingsView(session).settings, lineups: validateLineupSettings({}) }));
         return;
       }
       if (route === 'POST /api/settings') {
@@ -2802,17 +2936,38 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (category === 'homeland') {
           const client = session.client, player = session.player, generation = session.generation;
           const enabled = () => session.client === client && session.player === player && generation === session.generation && client.connected && !session.paused;
-          const view = await readJob(session, () => readHomeland(client, config, { player, enabled, settings, ledger: usageFor(session) }), { recoverFormation: false });
+          const view = await readJob(session, () => readHomeland(client, config, { player, enabled, settings,
+            ledger: usageFor(session), automaticView: true }), { recoverFormation: false });
           const notes = [], actions = [];
           if (!view.available) notes.push(view.reason);
           else {
             notes.push(`家园 ${view.level} 级，科技 ${view.techLevel} 级；家园币 ${view.coins}，累计消费 ${view.spent}。`);
             if (!settings.loop.world || !settings.homeland.enabled) notes.push('基地执行总开关或家园总开关未开启');
-            else for (const action of view.actions) {
-              if (!homelandActionEnabled(settings.homeland, action)) continue;
-              if (action.reason) notes.push(action.detail + '：' + action.reason);
-              else actions.push({ label: action.detail, kind: 'homeland', costs: action.coinCost ? [{ name: '家园币', num: action.coinCost }]
-                : action.staminaCost ? [{ name: '工坊体力', num: action.staminaCost }] : [] });
+            else {
+              const policy = view.orderPolicy;
+              if (policy) {
+                if (policy.reserveStamina > 0) notes.push(`常规订单预留工坊体力 ${policy.reserveStamina} 点。`);
+                if (policy.basketOrdersPriority) notes.push('有采摘篮奖励的家园订单优先，且不受预留体力限制。');
+                if (policy.skippedLimited?.length) for (const row of policy.skippedLimited) notes.push(row.reason);
+                if (policy.limitedOrders && policy.status === 'waiting') notes.push(policy.reason);
+                if (policy.selectedLimited) notes.push(`限时订单 ${policy.selectedLimited.slot + 1} 已证明体力足够，自动执行期间暂停其他订单和会改变工坊资源的整理。`);
+              }
+              const availableAction = action => {
+                const costs = action.coinCost ? [{ name: '家园币', num: action.coinCost }]
+                  : action.staminaCost ? [{ name: '工坊体力', num: action.staminaCost }] : [];
+                actions.push({ label: action.detail, kind: 'homeland', costs });
+              };
+              if (policy?.selectedLimited && policy.selectedAction) availableAction(policy.selectedAction);
+              else if (policy?.selectedLimited) { /* Waiting for a proven target; no other action may run first. */ }
+              else for (const action of view.actions) {
+                if (!homelandActionEnabled(settings.homeland, action)) continue;
+                if (action.reason) notes.push(action.detail + '：' + action.reason);
+                else if (!action.forSupply && ['submitOrders', 'mergeOrders', 'produceOrders', 'takeWarehouse', 'warehouseBuffer'].includes(action.kind)
+                  && !(policy?.basketOrdersPriority && action.orderSlot != null)
+                  && action.staminaCost > 0 && action.staminaCost > (policy?.stamina ?? 0) - (policy?.reserveStamina ?? 0))
+                  notes.push(action.detail + `：需保留工坊体力 ${policy?.reserveStamina ?? 0} 点`);
+                else availableAction(action);
+              }
             }
             if (settings.loop.world && settings.homeland.enabled && settings.homeland.submitOrders)
               for (const order of view.orders) {
@@ -3211,6 +3366,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             status: accountStatus(sessionFor(account.id)),
           })),
         });
+        return;
+      }
+      if (route === 'GET /api/accounts/login-prefill') {
+        const store = loadStore();
+        const account = pickAccount(store, parsed.searchParams.get('account'));
+        if (!account) throw new Error('没有这个账号');
+        json({ id: account.id, phone: normalizePhone(account.phone) });
         return;
       }
       if (route === 'POST /api/accounts/export') {
@@ -4028,6 +4190,36 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           : await client.chat.read(parsed.searchParams.get('channel'), peerId, schedule, current));
         return;
       }
+      const supplyWrite = ['POST /api/supplies/place', 'POST /api/supplies/take-off', 'POST /api/supplies/take-off-all'];
+      if (route === 'GET /api/supplies' || supplyWrite.includes(route)) {
+        const id = parsed.searchParams.get('account');
+        if (!id) throw Error('请选择补给账号');
+        const { session } = scoped_(parsed);
+        if (id !== session.id) throw Error('补给账号不匹配');
+        const client = session.client, player = session.player, generation = session.generation;
+        const current = () => {
+          if (!client?.connected || !player || session.paused || session.generation !== generation || session.client !== client || session.player !== player)
+            throw Error('请先连接当前账号，再使用补给');
+        };
+        current();
+        client.supplies ??= createGameSupplies(client, { config: loadConfigSafe({ allowStale: true }) });
+        res.setHeader('cache-control', 'no-store');
+        if (route === 'GET /api/supplies') {
+          json(await client.supplies.read(work => readJob(session, work, { recoverFormation: false }), current));
+          return;
+        }
+        const payload = jsonBody();
+        needConfirm(payload);
+        const work = label => item => enqueue(session, item, label, { recoverFormation: false });
+        if (route === 'POST /api/supplies/place') {
+          json(await client.supplies.place(payload, work('摆放补给'), current));
+        } else if (route === 'POST /api/supplies/take-off') {
+          json(await client.supplies.takeOff(payload, work('取下补给'), current));
+        } else {
+          json(await client.supplies.takeOffAll(payload, work('全部取下补给'), current));
+        }
+        return;
+      }
       if (['GET /api/items', 'GET /api/items/auto', 'POST /api/items/reroll', 'POST /api/items/decide',
         'POST /api/items/auto', 'POST /api/items/auto/stop'].includes(route)) {
         const id = parsed.searchParams.get('account');
@@ -4287,8 +4479,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         json(saveLineupPreferences(scoped_(parsed).session, payload, (lineups, settings) => {
           if (!lineups.presets.some(preset => preset.id === payload.id)) throw new Error('此阵容已删除，请刷新');
           lineups.presets = lineups.presets.filter(preset => preset.id !== payload.id);
-          if (lineups.mainlinePresetId === payload.id) lineups.mainlinePresetId = '';
-          lineups.trialPresets = lineups.trialPresets.filter(binding => binding.presetId !== payload.id);
+          lineups.mainlinePresetIds = (lineups.mainlinePresetIds ?? []).filter(id => id !== payload.id);
+          if (lineups.mainlinePresetId === payload.id) lineups.mainlinePresetId = lineups.mainlinePresetIds[0] ?? '';
+          lineups.trialPresets = (lineups.trialPresets ?? []).flatMap(binding => {
+            const presetIds = (binding.presetIds ?? (binding.presetId ? [binding.presetId] : [])).filter(id => id !== payload.id);
+            return presetIds.length ? [{ raidId: binding.raidId, presetIds, presetId: presetIds[0] }] : [];
+          });
           settings.worldBoss.fleetPresets = settings.worldBoss.fleetPresets.filter(binding => binding.presetId !== payload.id);
         }));
         return;
@@ -4300,9 +4496,18 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (!Array.isArray(payload.trialPresets) || payload.trialPresets.some(binding => !raids.has(binding?.raidId))) {
           throw new Error('请选择有效的试炼副本');
         }
+        // 主线选择统一为列表：旧客户端只传单个 mainlinePresetId 时包装成单元素列表，
+        // 列表归一化与镜像字段由 validateLineupSettings 负责。副本绑定同样支持 presetIds 列表。
+        const mainlineIds = Array.isArray(payload.mainlinePresetIds)
+          ? payload.mainlinePresetIds
+          : [payload.mainlinePresetId ?? ''].filter(Boolean);
+        const trialBindings = (Array.isArray(payload.trialPresets) ? payload.trialPresets : []).map(binding => ({
+          raidId: binding?.raidId,
+          ...(Array.isArray(binding?.presetIds) ? { presetIds: binding.presetIds } : { presetId: binding?.presetId ?? '' }),
+        }));
         json(saveLineupPreferences(session, payload, lineups => {
-          lineups.mainlinePresetId = payload.mainlinePresetId;
-          lineups.trialPresets = payload.trialPresets;
+          lineups.mainlinePresetIds = mainlineIds;
+          lineups.trialPresets = trialBindings;
         }));
         return;
       }
@@ -4321,6 +4526,16 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       if (route === 'GET /api/lineups/game') {
         const { account, session } = scoped_(parsed);
         json(await progressionJob(session, account, route, null, client => readGameLineups(client, loadConfigSafe(), session.player), { read: true }));
+        return;
+      }
+      if (route === 'GET /api/stages/recommend-lineups') {
+        const { account, session } = scoped_(parsed);
+        json(await progressionJob(session, account, route, null, async client => {
+          const config = loadConfigSafe();
+          const editor = await readLineupEditor(client, config, session.player);
+          const view = await buildStageRecommendView(client, config, session.player, editor);
+          return { ...view, catalog: getLineupCatalog(config) };
+        }, { read: true }));
         return;
       }
       if (route === 'POST /api/lineups/game/apply') {
@@ -5029,15 +5244,39 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if(session.mutualAid.view().running)throw new Error('当前账号已有互助任务，请先停止或等待完成');
         const options=mutualOptions(payload);saveMutualPreset(account.id,options);
         const generation=session.generation;
-        json(session.mutualAid.start(options,async()=>{
-          const client=await ensureConnected(session,account),player=session.player;
-          return {client,player,config:loadConfigSafe(),ledger:usageFor(session),schedule:work=>enqueue(session,work),
-            enabled:()=>!session.paused && session.generation===generation && session.client===client && session.player===player && client.connected};
-        }, state => {
+        // 单次互助运行期间独占本账号材料写入：暂时中止普通挂机轮次，完成或失败后恢复原自动启动意向。
+        let resumeLoop=false;
+        let previousLoop=null;
+        if (session.loop.running && !session.loop.controller?.signal.aborted) {
+          resumeLoop=true;
+          previousLoop=session.loop.job;
+          emit(session,'info','单次联盟互助将暂时中止当前自动挂机轮次，完成后恢复');
+          session.loop.controller?.abort();
+        }
+        const report=state=>{
           const level = state.failed || state.pending ? 'warn' : 'info';
           const message = `联盟互助 · ${state.reason}（本轮发起${state.published}条，已确认赠送${state.sent}次，领取${state.received}份）`;
           if (!reportOperationStep(session, { ...state, title: state.reason }, level, message)) emit(session, level, message);
-        }));
+        };
+        try {
+          json(session.mutualAid.start(options,async()=>{
+            if (previousLoop) await previousLoop.catch(()=>{});
+            const client=await ensureConnected(session,account),player=session.player;
+            return {client,player,config:loadConfigSafe(),ledger:usageFor(session),schedule:work=>enqueuePriority(session,work),
+              enabled:()=>!session.paused && session.generation===generation && session.client===client && session.player===player && client.connected};
+          }, state => {
+            report(state);
+            if (!state.running && resumeLoop) {
+              resumeLoop=false;
+              queueMicrotask(()=>{
+                if (!closing && !session.paused && sessions.get(session.id)===session) void startAutomaticLoop(session);
+              });
+            }
+          }));
+        } catch (error) {
+          if (resumeLoop) void startAutomaticLoop(session);
+          throw error;
+        }
         return;
       }
       if (route === 'POST /api/trials/sweep') {
@@ -5066,7 +5305,17 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (!raid) throw new Error('请选择有效试炼副本');
         if (route.endsWith('/stop')) { json(session.trials.get(payload.raidId)?.stop() ?? { running: false }); return; }
         if (session.paused) throw new Error('账号已暂停，请先恢复托管');
-        selectedSavedLineup(settingsView(session).settings, { presetId: payload.lineupId ?? '' });
+        // 副本多阵容：空列表使用游戏当前阵容，多条按顺序轮换。
+        const lineupIds = Array.isArray(payload.lineupIds)
+          ? payload.lineupIds
+          : [payload.lineupId ?? ''];
+        for (const id of lineupIds) selectedSavedLineup(settingsView(session).settings, { presetId: id, mode: 'trial', raidId: payload.raidId });
+        let lineupIndex = 0;
+        const rotate = lineupIds.length > 1 ? {
+          advance: () => lineupIndex + 1 < lineupIds.length ? (lineupIndex += 1, true) : false,
+          label: () => `第 ${lineupIndex + 1}/${lineupIds.length} 条`,
+          reset: () => { lineupIndex = 0; },
+        } : null;
         let task = session.trials.get(payload.raidId);
         if (!task) { task = createTrialTask(payload.raidId); session.trials.set(payload.raidId, task); }
         const generation = session.generation;
@@ -5075,7 +5324,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         json(task.start(payload, async () => {
           const client = await ensureConnected(session, account);
           return { client, player: session.player, config, schedule,
-            executeBattle: sessionLineupExecutor(session, client, payload.lineupId ?? ''),
+            executeBattle: sessionLineupExecutor(session, client, lineupIds.length > 1 ? () => lineupIds[lineupIndex] : lineupIds[0]),
             enabled: () => !session.paused && session.generation === generation && session.client === client && client.connected };
         }, state => {
           const level = state.failed ? 'error' : 'info';
@@ -5084,7 +5333,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           if (signature === lastReport) return;
           lastReport = signature;
           emit(session, level, message);
-        }));
+        }, rotate));
         return;
       }
       if (route === 'POST /api/trials/challenge') {
@@ -5314,7 +5563,21 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         needConfirm(payload);
         const { session, account } = scoped_(parsed);
         if (session.paused) throw new Error('账号已暂停，请先恢复托管');
-        selectedSavedLineup(settingsView(session).settings, { presetId: payload.lineupId ?? '' });
+        const settings = settingsView(session).settings;
+        // 挑战页多阵容：空列表使用游戏当前阵容，多条按顺序轮换；独占值只能单独出现。
+        const lineupIds = Array.isArray(payload.lineupIds)
+          ? payload.lineupIds
+          : [payload.lineupId ?? ''];
+        if (lineupIds.length > 1 && lineupIds.some(id => !id || id === RECOMMEND_LINEUP_ID)) {
+          throw new Error('使用游戏当前阵容与极限闯关阵容不能与其他阵容同时选择');
+        }
+        for (const id of lineupIds) selectedSavedLineup(settings, { presetId: id });
+        let lineupIndex = 0;
+        const rotate = lineupIds.length > 1 ? {
+          advance: () => lineupIndex + 1 < lineupIds.length ? (lineupIndex += 1, true) : false,
+          label: () => `第 ${lineupIndex + 1}/${lineupIds.length} 条`,
+          reset: () => { lineupIndex = 0; },
+        } : null;
         const schedule = manualChallengeSchedule(session, session.loop.challengeRun?.mainline);
         json(session.stages.start(payload, async () => {
           const client = await ensureConnected(session, account);
@@ -5322,7 +5585,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           let nextCheck = 0;
           let checkedAfkHours;
           return { client, player: session.player, config, schedule,
-            executeBattle: sessionLineupExecutor(session, client, payload.lineupId ?? ''), async beforeBattle(signal) {
+            executeBattle: sessionLineupExecutor(session, client, lineupIds.length > 1 ? () => lineupIds[lineupIndex] : lineupIds[0]),
+            async beforeBattle(signal) {
             const enabled = key => key === 'afk' && session.loop.tasks.afk && !session.loop.running && !signal.aborted;
             const hours = session.preferences?.afk?.claimIntervalHours;
             if (!enabled('afk') || (hours === checkedAfkHours && Date.now() < nextCheck)) return;
@@ -5332,7 +5596,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
               emit(session, ok ? 'info' : 'error', ok ? label : label + '：' + error),
               enabled, time => { nextCheck = time; }, undefined, session.player, { getSettings: () => session.preferences });
           } };
-        }, (error) => emit(session, 'error', `主线推关失败：${error.message}`)));
+        }, (error) => emit(session, 'error', `主线推关失败：${error.message}`), rotate));
         return;
       }
       if (route === 'POST /api/stages/stop') {
@@ -5498,7 +5762,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       return;
     }
     if (revision !== session.hostingPauseRevision) return;
-    if (!session.paused && loginRecoveryActive(session) && (!start || session.loop.running)) return;
+    // 普通恢复托管只观察等待中的自动重连；显式“开始挂机”是手动重连，取消等待并立即登录。
+    if (!session.paused && loginRecoveryActive(session) && !start) return;
     const siblings = loginProfiles(loadStore(), account).filter(row => row.id !== account.id);
     if (start && siblings.length && !session.loop.running) validateLoopStart(session);
     for (const sibling of exclusive ? siblings : []) {
@@ -5577,6 +5842,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function startLoop(session, account, options = {}) {
     if (session.paused) throw new Error('账号已暂停，请先恢复托管');
+    if (session.mutualAid?.view().running) throw new Error('单次联盟互助运行中，请等待完成或先停止互助');
     if (session.loginBlocked && !options.explicitLogin && !loginRecoveryActive(session)) throw new Error('账号在别处登录，请先恢复托管或重新开始挂机');
     const loop = session.loop;
     if (loop.running) throw new Error('这个账号的挂机已在运行');
@@ -5594,6 +5860,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     }
     saveAutomation(account.id, { enabled: rounds === 0, autoStart: rounds === 0, rounds, everySeconds, loginBlocked: session.loginBlocked });
     session.materialRestock = {};
+    session.failStreak = new Map();
     Object.assign(loop, { running: true, rounds, completed: 0, everyMs: everySeconds * 1000,
       history: [], error: null, recovery: null, connectionFailure: null, fleetMaintenance: null, challengeRun: createChallengeRun(), controller: new AbortController() });
     const { signal } = loop.controller;
@@ -5633,7 +5900,13 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         const client = await connecting;
         if (signal.aborted) return;
         if (attemptController.signal.aborted || !client.connected) throw Object.assign(new Error('连接尚未恢复'), { recoverable: true });
-        if (loop.recovery) emit(session, 'info', '游戏连接已恢复，继续挂机；未确认操作仍按原记录核对');
+        if (loop.recovery) {
+          const recoveredAttempt = loop.recovery.attempt;
+          emit(session, 'info', '游戏连接已恢复，继续挂机；未确认操作仍按原记录核对');
+          if (recoveredAttempt >= OUTAGE_ALERT_ATTEMPT) {
+            alertAccount(session, 'recovered', '已恢复挂机', `重连 ${recoveredAttempt} 次后恢复。`);
+          }
+        }
         loop.recovery = null;
         const completedBefore = loop.completed;
         const { appId, channelId, originVersion } = currentAccount.login?.eworldClientInfo ?? {};
@@ -5665,6 +5938,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           onMaintenance:view=>{loop.fleetMaintenance=view;},
           onRound(summary) {
             summary = { ...summary, round: completedBefore + summary.round };
+            trackTaskFailureStreaks(session, summary);
             recoveryAttempts = 0;
             if (session.loginRecovery?.status === 'connected') saveLoginRecovery(session, null);
             if (summary.world.factories?.length) {
@@ -5744,6 +6018,10 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           loop.recovery = { attempt: recoveryAttempts, nextAttemptAt: Date.now() + delay, reason: failure?.reason ?? error.message };
           emit(session, 'warn', `${loop.recovery.reason}；${Math.ceil(delay / 1000)} 秒后自动重连（第 ${recoveryAttempts} 次），保留挂机进度`,
             { reconnect: { attempt, delayMs: delay } });
+          if (attempt === OUTAGE_ALERT_ATTEMPT) {
+            alertAccount(session, 'disconnect', '掉线后仍未恢复',
+              `已尝试重连 ${attempt} 次仍未恢复，会继续重试。原因：${loop.recovery.reason}`);
+          }
           await recoveryWait(delay, undefined, { signal });
         } finally {
           signal.removeEventListener('abort', cancelAttempt);
@@ -5753,8 +6031,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       } catch (error) {
         if (!signal.aborted) {
           loop.error = error.message;
-          if (error.loginResponse) credentialFailed = true;
-          else saveAutomation(account.id, { enabled: false });
+          if (error.loginResponse) {
+            credentialFailed = true;
+            alertAccount(session, 'credential', '登录凭证可能已失效',
+              '服务器拒绝登录，请重新获取账号凭证后再开始挂机。' + (error.message ? '原因：' + error.message : ''));
+          } else {
+            saveAutomation(account.id, { enabled: false });
+            if (!session.loginBlocked) alertAccount(session, 'loopError', '挂机异常停止', error.message);
+          }
           emit(session, 'error', `自动挂机中止：${error.message}`);
         }
       } finally {
@@ -5958,6 +6242,12 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           for (const account of loadStore().accounts) {
             if (account.automation?.autoStart === undefined) saveAutomation(account.id, { autoStart: autoStartEnabled(account) });
             const session = sessionFor(account.id);
+            try {
+              const cancelled = usageFor(session).discardUnsentFromDeadOwners();
+              if (cancelled) emit(session, 'info', `启动核对：已取消 ${cancelled} 条从未进入发送阶段的预留，已发送记录继续保留待核对`, { ledgerRecovery: { action: 'startup-unsent', cancelled } });
+            } catch (error) {
+              emit(session, 'error', '启动核对账本失败，未清理任何待确认记录：' + error.message);
+            }
             if (session.settingsRecovery?.required || account.automation?.paused) continue;
             if (!autoStartEnabled(account) && !account.automation?.loginBlocked) continue;
             if (session.loginBlocked) {

@@ -1,4 +1,5 @@
 import { fleetSpeedBudgetLimits, speedBudgetAllows } from './fleet-speed-budget.mjs';
+import { setTimeout as pause } from 'node:timers/promises';
 import { toNumber } from './client.mjs';
 import { hasOtherFleetReservations, isFleetReserved, registerFleetReservations } from './fleet-reservations.mjs';
 import { freeFleet, normalizeFleet } from './radar.mjs';
@@ -13,6 +14,7 @@ import {watchTreasureTravel,matchesFollowDeparture,matchesChaseDeparture,treasur
 import { matchesTreasureRewards, treasureRewardMissReason, treasureRewardPriority } from './treasure-reward-filter.mjs';
 import { emitDiagnostic } from './trace-log.mjs';
 import { inDailyWindows, nextDailyWindowStart } from './daily-time-windows.mjs';
+import { pacedActionDelayMs } from './request-pacing.mjs';
 
 const rows = (config, name) => config?.tables?.[name]?.data ?? [];
 const integer = (value, min = 0, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
@@ -551,7 +553,8 @@ function reconcileKeys(snapshot, ledger, baseline) {
 }
 
 export async function runTreasureLoot(client, protocol, config, player, { getSettings, ledger,
-  enabled = () => true, onStep, onNotes, reservedFleetIds = [], petrolCeiling = null, canUseFleet = () => true } = {}) {
+  enabled = () => true, onStep, onNotes, reservedFleetIds = [], petrolCeiling = null, canUseFleet = () => true,
+  sleep = pause, random = Math.random } = {}) {
   if (!enabled() || !treasureAutomationEnabled(getSettings?.())) return { results: [], notes: [] };
   if (!ledger?.hasKey || !ledger?.reserve || !ledger?.keyRecords || !ledger?.releaseCompletedKey) throw new Error('缺少持久派遣记录，未执行巨轮出征');
   if (inFlight.has(client)) return { results: [], notes: ['巨轮检查正在进行，已合并本次检查'] };
@@ -578,6 +581,11 @@ export async function runTreasureLoot(client, protocol, config, player, { getSet
     let mapChecked = false;
     for (const proposed of plan.actions) {
       if (!enabled() || !treasureAutomationEnabled(getSettings()) || !client.connected) break;
+      const actionDelayMs = pacedActionDelayMs(getSettings().treasure.actionDelaySeconds, random);
+      if (actionDelayMs > 0) {
+        await sleep(actionDelayMs);
+        if (!enabled() || !treasureAutomationEnabled(getSettings()) || !client.connected) break;
+      }
       if (!mapChecked) {
         if (!protocol?.WorldInfoRequest || !protocol?.WorldInfoResponse) throw new Error('当前协议无法确认世界地图状态');
         await client.request('WorldInfoRequest', { screenCenter: { x: 0, y: 0 } }, 'WorldInfoResponse', 8000);

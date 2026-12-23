@@ -1,5 +1,6 @@
 import { getConsoleStore } from "./lib/console-store";
 import type { LoginSettingsMount } from "./pages/login-settings";
+import type { NotifySettingsMount } from "./pages/notify-settings";
 
 customElements.define(
   "cw-select",
@@ -68,7 +69,7 @@ lazyPage("daily-tasks-root", "dailies", "日常任务", async (host) =>
 lazyPage("chat-root", "chat", "聊天", async (host) =>
   (await import("./pages/chat")).mountChat(host),
 );
-lazyPage("items-root", "heroes", "装备与徽章", async (host) =>
+lazyPage("items-root", "heroes", "装备|徽章|补给", async (host) =>
   (await import("./pages/items")).mountItems(host),
 );
 lazyPage("shops-root", "shops", "商店", async (host) =>
@@ -172,4 +173,86 @@ if (
     mounted?.unmount();
   });
   void update();
+}
+
+const notifyOpenElement = document.getElementById("account-notify-open");
+const notifyDialogElement = document.getElementById("account-notify-dialog");
+const notifyCloseElement = document.getElementById("account-notify-close");
+const notifyHostElement = document.getElementById("notify-settings-root");
+
+if (
+  notifyOpenElement &&
+  notifyDialogElement instanceof HTMLDialogElement &&
+  notifyCloseElement &&
+  notifyHostElement
+) {
+  const notifyHost = notifyHostElement;
+  const notifyDialog = notifyDialogElement;
+  let notifyMounted: NotifySettingsMount | undefined;
+  let notifyLoading = false;
+  let notifyDisposed = false;
+
+  const showNotifyLoading = () => {
+    const message = document.createElement("p");
+    message.className = "dim";
+    message.setAttribute("role", "status");
+    message.textContent = "正在载入消息提醒设置…";
+    notifyHost.replaceChildren(message);
+  };
+
+  async function openNotifySettings() {
+    if (!notifyDialog.open) {
+      notifyDialog.showModal();
+      notifyCloseElement?.focus();
+    }
+    if (notifyMounted || notifyLoading || notifyDisposed) return;
+    notifyLoading = true;
+    showNotifyLoading();
+    try {
+      // Keep the dialog and its settings code off the overview's initial path.
+      const { mountNotifySettings } = await import("./pages/notify-settings");
+      if (notifyDisposed || !notifyDialog.open) return;
+      notifyMounted = mountNotifySettings(notifyHost);
+    } catch {
+      if (notifyDisposed) return;
+      const message = document.createElement("p");
+      message.setAttribute("role", "alert");
+      message.textContent =
+        "消息提醒设置加载失败，请重试；更新程序后请刷新网页。";
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "重新加载页面组件";
+      retry.addEventListener("click", () => {
+        notifyHost.replaceChildren();
+        void openNotifySettings();
+      });
+      notifyHost.replaceChildren(message, retry);
+    } finally {
+      notifyLoading = false;
+    }
+  }
+
+  const closeNotifySettings = () => {
+    if (notifyDialog.open) notifyDialog.close();
+  };
+  notifyOpenElement.addEventListener("click", () => {
+    void openNotifySettings();
+  });
+  notifyCloseElement.addEventListener("click", closeNotifySettings);
+  notifyDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeNotifySettings();
+  });
+  notifyDialog.addEventListener("close", () => {
+    if (notifyMounted) {
+      notifyMounted.unmount();
+      notifyMounted = undefined;
+    }
+  });
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) return;
+    notifyDisposed = true;
+    notifyMounted?.unmount();
+    notifyMounted = undefined;
+  });
 }

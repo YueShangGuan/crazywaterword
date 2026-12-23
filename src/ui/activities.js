@@ -488,6 +488,14 @@ function renderActivityTask(box, row, task) {
     festivalActive: '领取活跃积分已达标的档位。',
     festivalGifts: '领取今天的免费礼包，付费礼包不会购买。',
     snowballFree: '领取免费礼包和通行证已达标的免费奖励，不玩小游戏，也不买体力。',
+    doubleDanSign: '只签当天，免费；错过的日子不补签。',
+    doubleDanActive: '领取活跃值已达标的档位，不进行任务或消费。',
+    doubleDanDeal: '领取每日特惠的免费礼包，不买付费礼包。',
+    doubleDanKoi: '领取今天的免费号码（天选锦鲤），不买礼包。',
+    doubleDanParty: '领取圣诞派对已解锁的图鉴与进度奖励，不进行合并、生产或购买。',
+    doubleDanPartyPass: '领取圣诞派对战令已达标的免费奖励；已购买通行证时一并领取对应奖励。',
+    doubleDanWish: '领取圣诞星愿的每日免费礼包和看广告礼包，不抽奖。',
+    doubleDanPlant: '有圣诞袜种子时自动种到空农田；是否自动收获仍由农田自动化的「自动收割」开关决定。',
     riverScore: '领取走江踏浪已达标的累计积分奖励。',
     riverPass: '领取走江踏浪通行证已达标的免费奖励。',
     riverHelp: '领取当前渠道允许的走江踏浪免费助力奖励。',
@@ -539,8 +547,11 @@ function renderActivityTask(box, row, task) {
     toggle.dataset.account = account;
     toggle.setAttribute('aria-label', task.label + ' · 自动运行');
     setTaskSwitch(toggle, task.enabled);
-    toggle.disabled = savingTasks.has(account + ':' + task.key);
-    toggle.onclick = () => { if (current === account) toggleAutoTask(toggle); };
+    const gatedOff = row.automation?.key === 'activityAutomation.doubleDan'
+      && activityAutomationData?.settings?.[row.automation.key] === false;
+    toggle.disabled = savingTasks.has(account + ':' + task.key) || gatedOff;
+    if (gatedOff) auto.title = '请先开启上方「开启自动挂机」总开关';
+    toggle.onclick = () => { if (current === account && !toggle.disabled) toggleAutoTask(toggle); };
     auto.append(toggle, el('span', null, '自动运行'));
     bar.appendChild(auto);
   }
@@ -608,7 +619,10 @@ function renderActivityAutomation(box, row) {
       toggle.dataset.activityAutomation = setting.key;
       toggle.setAttribute('aria-label', setting.label);
       setTaskSwitch(toggle, enabled);
-      toggle.disabled = savingActivityAutomation.has(account);
+      const gatedOff = setting.key === 'activityAutomation.doubleDanBasketOrders'
+        && activityAutomationData.settings[control.key] !== true;
+      toggle.disabled = savingActivityAutomation.has(account) || gatedOff;
+      if (gatedOff) field.title = '请先开启上方「开启自动挂机」总开关';
       toggle.onclick = () => {
         if (account === current && !toggle.disabled) return saveActivityAutomation(setting.key, !enabled);
       };

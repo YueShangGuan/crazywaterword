@@ -3,6 +3,9 @@ import { runTrialStages } from './trials.mjs';
 import { pirateAutoDay, runPirateAdvance } from './pirate-advance.mjs';
 import { pirateHuntEnabled } from './pirates.mjs';
 import { checkFleetSettlement } from './fleet-settlement.mjs';
+import { advanceStageRecommend, isRecommendLineup, stageRecommendLabel } from './stage-recommend.mjs';
+import { advanceMainlinePreset, mainlinePresetLabel, mainlineSelectionIds, resetMainlinePreset,
+  advanceTrialPreset, trialPresetLabel, trialSelectionIds, resetTrialPreset } from './lineup-execution.mjs';
 
 // 断线重连沿用本次进度。重开挂机时主线和试炼重新计数，海盗先检查当日轮次。
 export function createChallengeRun() { return { mainline: {}, trials: {}, pirate: {} }; }
@@ -12,11 +15,18 @@ export async function runChallengeRound(client, config, { player, getSettings, s
   report = () => {}, signal, wait, executeBattle = work => work(), prepareDispatch = async () => {}, mode = 'all' } = {}) {
   const current = () => enabled() && !signal?.aborted && client.connected !== false;
   const prefs = getSettings()?.progression;
-  const battle = async (key, label, progress, allowed, busy, run) => {
+  const battle = async (key, label, progress, allowed, busy, run, rotate = null) => {
     if (!allowed() || !current()) return;
     const finish = entry => report({ key, label, ...entry });
     if (!progress.halted && (progress.failures ?? 0) >= getSettings().progression.maxFailures) {
-      progress.halted = true; progress.reason = '已达到当前失败停止次数，本次挂机停止该挑战；重新开始挂机可重试';
+      // 极限闯关记录与主线多阵容：单条耗尽失败预算先换下一条，全部耗尽才停止。
+      if (rotate?.advance()) {
+        progress.failures = 0;
+        progress.reason = '当前' + rotate.noun + '已达到失败停止次数，切换下一条' + (rotate.label() ? '（' + rotate.label() + '）' : '');
+      } else {
+        progress.halted = true;
+        progress.reason = '已达到当前失败停止次数' + (rotate ? '，' + rotate.noun + '已全部尝试' : '') + '，本次挂机停止该挑战；重新开始挂机可重试';
+      }
     }
     if (progress.halted) return finish({ skipped: true, reason: progress.reason });
     if (busy()) return finish({ skipped: true, reason: '手动挑战进行中，本轮跳过' });
@@ -35,8 +45,16 @@ export async function runChallengeRound(client, config, { player, getSettings, s
       progress.failures = won ? 0 : (progress.failures ?? 0) + 1;
       const limit = getSettings().progression.maxFailures;
       progress.halted = progress.failures >= limit;
-      progress.reason = won ? `第 ${level} 关已通关，下轮继续`
-        : `第 ${level} 关连续战败 ${progress.failures}/${limit} 次` + (progress.halted ? '，已停止；重新开始挂机可重试' : '，下轮重试');
+      if (!won && progress.halted && rotate?.advance()) {
+        progress.failures = 0; progress.halted = false;
+        progress.reason = `第 ${level} 关战败 ${limit} 次，切换下一条${rotate.noun}` + (rotate.label() ? `（${rotate.label()}）` : '');
+      } else {
+        const stopped = progress.halted ? (rotate ? `，${rotate.noun}已全部尝试，已停止；重新开始挂机可重试` : '，已停止；重新开始挂机可重试') : '，下轮重试';
+        progress.reason = won ? `第 ${level} 关已通关，下轮继续`
+          : `第 ${level} 关连续战败 ${progress.failures}/${limit} 次` + stopped;
+      }
+      // 通关进入下一关后从第一条阵容重新开始轮换。
+      if (won) rotate?.reset?.();
       finish({ ok: won, skipped: !won, reason: progress.reason });
     };
     try {
@@ -66,15 +84,28 @@ export async function runChallengeRound(client, config, { player, getSettings, s
     }
   };
   if (mode !== 'pirate' && prefs?.enabled) {
+    // 极限闯关记录与主线多阵容共用同一轮换协议：失败预算耗尽换下一条，换关自动回到第一条。
+    const recommendRotate = isRecommendLineup(getSettings())
+      ? { advance: () => advanceStageRecommend(player), label: () => stageRecommendLabel(player), noun: '极限闯关记录' }
+      : mainlineSelectionIds(getSettings()).length > 1
+        ? { advance: () => advanceMainlinePreset(player), label: () => mainlinePresetLabel(player), reset: () => resetMainlinePreset(player), noun: '阵容' }
+        : null;
     await battle('stageAuto', '主线 / 闯关', state.mainline,
       () => getSettings()?.progression?.enabled && getSettings().progression.mainline, isStageBusy,
       options => runStages(client, player, config, { ...options, allowMutate: true, maxFailures: 1, maxWins: 1,
-        signal, wait, onBattle: event => { if (event.won) player.mainlineStage = event.stage + 1; options.onBattle(event); } }));
+        signal, wait, onBattle: event => { if (event.won) player.mainlineStage = event.stage + 1; options.onBattle(event); } }),
+      recommendRotate);
     for (const id of prefs.raidIds) {
       const raidId = Number(id), name = config?.tables?.TrialRaidCfg?.data?.find(row => row.raidId === raidId)?.title ?? '试炼 ' + id;
+      // 副本多阵容：与主线共用轮换协议，失败预算耗尽换下一条，通关回到第一条。
+      const trialRotate = trialSelectionIds(getSettings(), raidId).length > 1
+        ? { advance: () => advanceTrialPreset(player, raidId), label: () => trialPresetLabel(player, raidId),
+            reset: () => resetTrialPreset(player, raidId), noun: '阵容' }
+        : null;
       await battle('trialAuto:' + id, name, state.trials[id] ??= {},
         () => getSettings()?.progression?.enabled && getSettings().progression.trials && getSettings().progression.raidIds.includes(id),
-        () => isTrialBusy(raidId), options => runTrialStages(client, player, config, raidId, { ...options, signal, wait, maxFailures: 1, maxWins: 1 }));
+        () => isTrialBusy(raidId), options => runTrialStages(client, player, config, raidId, { ...options, signal, wait, maxFailures: 1, maxWins: 1 }),
+        trialRotate);
     }
   }
   const pirateEnabled = () => pirateHuntEnabled(getSettings());

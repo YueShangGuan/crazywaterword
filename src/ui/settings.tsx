@@ -46,6 +46,7 @@ export function settingsPage() {
       <div id="config-preview-summary" role="status" />
       <div id="config-preview-result" aria-live="polite" />
       <div id="config-usage" />
+      <div id="config-usage-recovery" role="region" aria-label="待确认的账本记录" aria-live="polite" />
     </section>
     <template id="config-switch-template"><button type="button" role="switch" aria-checked="false" data-state="unchecked" className="config-switch"><span className="config-switch-track" aria-hidden="true"><span className="config-switch-thumb" /></span></button></template>
   </div>)

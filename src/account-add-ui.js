@@ -18,11 +18,12 @@ function renderAccountAdd() {
   if (!state) return;
   const names = { 'wechat-qr': '微信扫码登录', alipay: '支付宝扫码登录', phone: 'APP 账号登录', wechat: '电脑微信登录', douyin: '电脑抖音采集' };
   const channel = state.channel;
+  const relogin = Boolean(state.relogin);
   const capture = ['wechat', 'douyin'].includes(channel);
   const completed = state.phase === 'saved';
   const locked = state.busy || state.cleaning;
-  $('account-add-title').textContent = channel ? names[channel] : '添加账号';
-  $('account-add-step').textContent = !channel ? '选择登录渠道' : completed ? '添加完成'
+  $('account-add-title').textContent = channel ? names[channel] : relogin ? '重新登录' : '添加账号';
+  $('account-add-step').textContent = !channel ? '选择登录渠道' : completed ? relogin ? '重新登录完成' : '添加完成'
     : state.phase === 'selecting' || (['alipay', 'wechat-qr'].includes(channel) && state.phase === 'captured') ? '选择区服和角色'
       : capture && state.phase === 'captured' ? '验证账号并完成清理'
         : capture ? '采集游戏登录信息' : '登录验证';
@@ -67,6 +68,7 @@ async function leaveAccountAdd(close) {
       state.feedback = '登录请求正在处理中，请稍候再返回或关闭。';
       return false;
     }
+    if (close || state.phase === 'saved') state.relogin = null;
     Object.assign(state, { channel: null, phase: 'entry', busy: false, account: null });
     if (close) {
       dialog.close();
@@ -85,20 +87,42 @@ async function leaveAccountAdd(close) {
   }
 }
 
-accountAddState = { channel: null, phase: 'entry', busy: false, cleaning: false, feedback: '', account: null };
+accountAddState = { channel: null, phase: 'entry', busy: false, cleaning: false, feedback: '', account: null, relogin: null };
 $('account-add').onclick = () => {
   const dialog = $('account-add-dialog');
   if (dialog.open) return;
+  accountAddState.relogin = null;
   renderAccountAdd();
   dialog.showModal();
   document.querySelector('#account-add-channels [data-login-channel]')?.focus();
 };
+async function openAccountRelogin(id) {
+  const dialog = $('account-add-dialog');
+  if (!id || dialog.open || accountAddState.cleaning) return;
+  let phone = null;
+  try {
+    const data = await call('/api/accounts/login-prefill?account=' + encodeURIComponent(id));
+    phone = typeof data?.phone === 'string' ? data.phone : null;
+  } catch (error) {
+    reportError(error, '读取重新登录信息');
+  }
+  if (dialog.open) return;
+  accountAddState.relogin = { id, phone };
+  Object.assign(accountAddState, { channel: null, phase: 'entry', busy: false, account: null, feedback: '' });
+  renderAccountAdd();
+  dialog.showModal();
+  document.querySelector('#account-add-channels [data-login-channel]')?.focus();
+}
 for (const button of document.querySelectorAll('#account-add-channels [data-login-channel]')) {
   button.onclick = () => {
     if (!$('account-add-dialog').open || accountAddState.channel || accountAddState.cleaning) return;
     const channel = button.dataset.loginChannel;
     if (!['alipay', 'phone', 'wechat', 'douyin', 'wechat-qr'].includes(channel)) return;
     Object.assign(accountAddState, { channel, phase: 'entry', busy: false, account: null, feedback: '' });
+    if (channel === 'phone' && accountAddState.relogin?.phone) {
+      $('phone-account').value = accountAddState.relogin.phone;
+      $('phone-number').value = accountAddState.relogin.phone;
+    }
     renderAccountAdd();
     const target = { 'wechat-qr': 'wechat-start', alipay: 'alipay-start', phone: 'phone-account', wechat: 'cap-start', douyin: 'cap-douyin' };
     $(target[channel]).focus();

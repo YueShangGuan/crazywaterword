@@ -235,6 +235,11 @@
 @media(max-width:600px) { .config-ranking-summary { grid-template-columns:repeat(2,minmax(0,1fr)) } }
 #config-usage:not(:empty) { margin-top:12px; line-height:1.6 }
 #config-usage .runtime-row { margin-top:6px }
+#config-usage-recovery:not(:empty) { margin-top:16px; padding-top:16px; border-top:1px solid var(--border); display:grid; gap:8px }
+#config-usage-recovery[hidden] { display:none }
+.config-recovery-item { padding:12px; border:1px solid var(--border); border-radius:6px; display:grid; gap:6px }
+.config-recovery-item .runtime-summary { flex-wrap:wrap }
+.config-recovery-item p { overflow-wrap:anywhere }
 #config-preview-summary:not(:empty) { display:grid; gap:6px; margin-top:12px; font-size:14px }
 .preview-condition { margin:0; line-height:1.6; overflow-wrap:anywhere }
 .preview-notes { list-style:disc; padding-left:20px; max-height:20rem; overflow:auto; overflow-wrap:anywhere }

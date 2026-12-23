@@ -134,8 +134,9 @@ export async function claimMyGuildAid(client, config, { player, enabled = () => 
   beforeSend?.(ready.map(row => row.id), ready);
   ready.forEach(row => pending.add(row.id));
   try {
-    // 此协议仅有援助类型，没有单条reqId；一次领取当前全部个人求助物资。
-    await client.sendWatch('GotMyGuildAidRequest', { type: 0 }, { window: 400 });
+    // 此协议没有单条 reqId，一次领取当前全部个人求助物资；服务器会返回通用 GotRewardResponse。
+    // 必须等到这条业务回执再回读；固定等待后立刻查个人列表可能仍读到未处理的旧记录。
+    await client.request('GotMyGuildAidRequest', { type: 0 }, 'GotRewardResponse', 15000);
   } catch (error) {
     if (error.notSent === true || error.prompt && error.request === 'GotMyGuildAidRequest') ready.forEach(row => pending.delete(row.id));
     // Let callers cancel their own budget only for this write's unsent error,

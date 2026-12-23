@@ -102,7 +102,8 @@ try {
       return request(name, ...args);
     };
     const legacyKeys = new Set(['guildAidCollect', 'guildAidHelp']);
-    const f = integration({ ...options, fixture, isEnabled: key => legacyKeys.has(key) });
+    const isEnabled = options.isEnabled ?? (key => legacyKeys.has(key));
+    const f = integration({ ...options, fixture, isEnabled });
     f.settings.silicon.enabled = false;
     // 绕过配置规范化，模拟更新前仍留在内存与账号文件中的两项 true。
     f.settings.schedule.guildAidCollect = f.settings.schedule.guildAidHelp = true;
@@ -114,6 +115,24 @@ try {
     const f = allianceIntegration(); f.settings.alliance.enabled = false;
     await f.run();
     assert.deepEqual(f.protocolCalls, [], '旧任务的启用回调仍为 true，也不能读取或执行互助');
+    f.clean();
+  });
+  await test('主轮步骤耗时较长时联盟检查按到期时间在主轮间接续，不等主轮结束', async () => {
+    const f = allianceIntegration({ rounds: 1, mainEveryMs: 3600000, isEnabled: () => true });
+    Object.assign(f.settings.alliance, { enabled: true, recruit: false, mutual: false, autoTech: false, collectGifts: true });
+    f.settings.loop.dailies = true; f.settings.dailies.enabled = true;
+    let hit = false;
+    const request = f.client.request;
+    f.client.request = async (name, ...args) => {
+      if (name !== 'DailyTaskInfoRequest') return request(name, ...args);
+      hit = true; wall += 61000; f.stop.aborted = true; throw Error('主轮步骤耗时超过一分钟');
+    };
+    await f.run();
+    assert.equal(hit, true, '必须进入耗时的日常扫描步骤');
+    assert.equal(wall - base, 61000);
+    assert(f.reports.some(row => row.key === 'guildWelfare'), '日常扫描开始前就应完成已到期的联盟检查');
+    for (let index = f.reports.length - 1; index >= 0; index--)
+      if (f.reports[index].error === '主轮步骤耗时超过一分钟') f.reports.splice(index, 1);
     f.clean();
   });
   await test('旧互助开关残留开启时，互助总开关关闭阻止所有互助读写', async () => {

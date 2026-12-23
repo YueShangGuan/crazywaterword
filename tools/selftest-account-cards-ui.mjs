@@ -113,7 +113,7 @@ function sampleAccounts() {
 
 function fixture(initial = sampleAccounts()) {
   const nodes = new Map();
-  const env = { calls: [], cardReads: [], effects: [], exports: [], dialogs: [], allowed: true, dialogResult: null,
+  const env = { calls: [], cardReads: [], effects: [], exports: [], dialogs: [], relogins: [], allowed: true, dialogResult: null,
     serverRows: structuredClone(initial), selected: initial[0]?.id ?? null, errors: [] };
   env.node = id => {
     if (!nodes.has(id)) nodes.set(id, makeNode());
@@ -185,6 +185,7 @@ function fixture(initial = sampleAccounts()) {
     const saveLoopInterval = async () => {env.effects.push(['interval',current]);return env.saveInterval();};
     const accountDialog = async (...args) => {env.dialogs.push(args);return env.dialogResult;};
     const exportAccounts = id => env.exports.push(id);
+    const openAccountRelogin = id => env.relogins.push(id);
     const refreshProgression = () => {};
     const refreshSavedLineups = async () => {};
     const syncGameLineupPage = () => {};
@@ -204,6 +205,7 @@ function fixture(initial = sampleAccounts()) {
     const resetWorldMap = () => {};
     const resetProductionPlan = () => {};
     const refreshChangedProductionPlan = () => {};
+    const refreshChangedManualWorld = () => {};
     let accounts=structuredClone(env.serverRows),current=env.selected,dailyAccount=current,dailyVersion=0;
     let worldMapOwner=null,productionPlanOwner=null,productionPlanBusy=false,loopAccount=current,loopVersion=0;
     ${accountScript}
@@ -237,6 +239,26 @@ await test('登录设置绑定所点卡片，可配置非当前账号而不切�
   assert.equal(env.api.view().loginSettingsAccountId, first.id);
   assert.doesNotMatch(PAGE, /data-tab="login-settings"|id="tab-login-settings"/);
   assert.match(PAGE, /id="account-login-dialog"/);
+});
+
+await test('登录时间戳过期的卡片显示重新登录，按卡片打开渠道，刷新后恢复', async () => {
+  const rows = sampleAccounts();
+  rows[1].reloginRequired = true;
+  rows[1].status = { paused: false, connected: false };
+  const env = fixture(rows);
+  assert.equal(env.button(rows[0].id, 'relogin').hidden, true);
+  assert.equal(env.button(rows[1].id, 'relogin').hidden, false);
+  assert.match(template, /data-account-action="relogin"[^>]*hidden[^>]*>重新登录<\/button>/);
+  assert.equal(env.field(rows[1].id, 'status').textContent, '登录已过期 · 请重新登录');
+  await env.action(rows[1].id, 'relogin');
+  assert.deepEqual(env.relogins, [rows[1].id]);
+  assert.equal(env.api.current(), rows[0].id);
+  assert.equal(env.calls.length, 0);
+  env.serverRows[1].reloginRequired = false;
+  env.serverRows[1].status = { connected: true };
+  await env.api.refreshAccountStatuses();
+  assert.equal(env.button(rows[1].id, 'relogin').hidden, true);
+  assert.equal(env.field(rows[1].id, 'status').textContent, '已连接 · 未挂机');
 });
 
 await test('每张卡片展示自己的资料、渠道和状态，默认不显示凭证或内部标识', async () => {
@@ -302,7 +324,9 @@ await test('挂机标签与按钮一致，连接、重连和暂停中的颜色�
     [{ connected: true, looping: true }, '挂机中', '暂停挂机', 'done'],
     [{ connected: true, looping: false }, '已连接 · 未挂机', '开始挂机', 'done'],
     [{ connected: true, looping: true, loopStopping: true }, '暂停中…', '暂停中…', 'waiting'],
-    [{ reconnecting: true }, '异地登录 · 等待重连', '暂停挂机', 'waiting'],
+    [{ reconnecting: true }, '异地登录 · 等待重连', '开始挂机', 'waiting'],
+    [{ loginBlocked: true, looping: true }, '异地登录 · 等待恢复托管', '开始挂机', 'waiting'],
+    [{ loginBlocked: true, reconnecting: true, looping: true }, '异地登录 · 等待重连', '开始挂机', 'waiting'],
     [{ state: 'CONNECTING' }, '连接中…', '开始挂机', 'waiting'],
     [{ connected: false, looping: true }, '挂机中 · 等待连接', '暂停挂机', 'waiting'],
   ]) {
@@ -610,21 +634,30 @@ await test('开始请求期间拒绝重复点击，迟到结果只更新目标�
   assert.equal(env.button(id, 'loop').disabled, false);
 });
 
-await test('重连中的账号可暂停，正在停止的账号不能再开始', async () => {
-  const rows = sampleAccounts();
-  rows[1].status = { reconnecting: true };
-  const env = fixture(rows);
-  assert.equal(env.button(rows[1].id, 'loop').textContent, '暂停挂机');
-  await env.action(rows[1].id, 'loop');
-  await settle();
-  assert.equal(env.calls[0].route, '/api/loop/stop?account=' + rows[1].id);
-  env.api.setAccountStatus(rows[1].id, { loopStopping: true });
-  env.api.renderAccounts();
-  assert.equal(env.button(rows[1].id, 'loop').textContent, '暂停中…');
-  assert.equal(env.button(rows[1].id, 'loop').disabled, true);
-  const count = env.calls.length;
-  await env.action(rows[1].id, 'loop');
-  assert.equal(env.calls.length, count);
+await test('异地登录时卡片按钮手动重连，不论是否开启自动重连且正在停止时不能再开始', async () => {
+  for (const status of [
+    { reconnecting: true, looping: true, loginBlocked: true },
+    { looping: true, loginBlocked: true },
+  ]) {
+    const rows = sampleAccounts();
+    rows[1].status = status;
+    const env = fixture(rows);
+    assert.equal(env.button(rows[1].id, 'loop').textContent, '开始挂机');
+    await env.action(rows[1].id, 'loop');
+    await settle();
+    assert.deepEqual(env.calls[0], {
+      route: '/api/accounts/pause?account=' + rows[1].id,
+      payload: { confirm: true, paused: false, start: true },
+    });
+    assert.equal(env.button(rows[1].id, 'loop').textContent, '暂停挂机');
+    env.api.setAccountStatus(rows[1].id, { connected: true, looping: true, loopStopping: true });
+    env.api.renderAccounts();
+    assert.equal(env.button(rows[1].id, 'loop').textContent, '暂停中…');
+    assert.equal(env.button(rows[1].id, 'loop').disabled, true);
+    const count = env.calls.length;
+    await env.action(rows[1].id, 'loop');
+    assert.equal(env.calls.length, count);
+  }
 });
 
 await test('请求失败显示错误并释放锁，旧轮询不覆盖操作结果', async () => {

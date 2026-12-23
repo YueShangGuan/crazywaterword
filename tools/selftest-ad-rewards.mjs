@@ -519,6 +519,11 @@ function seasonal({ opted = true } = {}) {
   const f = seasonalFixture(), l = ledger(), log = [];
   f.player.vip.vipLevel = 0;
   f.settings.ads = { noPrivilege: opted, waitSeconds: WAIT_SECONDS };
+  // 1.16 配置移除了走江免广告助力礼包；本专项用合成档位保留旧协议的广告领取回归。
+  if (!f.config.tables.SnowBallGiftCfg.data.some(row => row.packId === 1001)) {
+    f.config.tables.SnowBallGiftCfg.data.push({ packId: 1001, name: '免广告走江踏浪礼包', rebate: 0,
+      price: -1, limitCount: 1, chargeId: '', fixedRewards: [['SNOWBALL_STAMINA', 1]], guildReward: [] });
+  }
   let on = true;
   const run = (service, key, extra = {}) => service(f.client, f.config, { player: f.player, clientInfo: { appId: '14021170', channelId: '1400', originVersion: '76' }, language: 'zh_CN',
     key, label: key, ledger: l, settings: () => f.settings, enabled: () => on, report: entry => log.push(entry), ...extra });

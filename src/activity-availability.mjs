@@ -1,3 +1,5 @@
+import { DOUBLE_DAN_TYPE, STOCKING_LIMIT_TYPE, doubleDanTaskAlternatives, doubleDanTaskKeys } from './double-dan-tasks.mjs';
+
 // 官方 2026-11-04 活动预告：联动执行活动截至 11-11，满减商店另至 11-13。
 // https://game.xiaomi.com/viewpoint/1672495402_1793764138459_100
 // 只管理配置可见性和实际调度，不删除任务或修改用户保存的历史开关。
@@ -17,6 +19,9 @@ export const activityRetirements = [{
 
 const taskRules = new Map(activityRetirements.flatMap(rule =>
   Object.entries(rule.tasks).map(([key, alternatives]) => [key, { retiredAt: rule.retiredAt, alternatives }])));
+// 双旦活动是当前开放中的活动，不沿用已下线的酆都联动身份判断。
+const doubleDanRules = new Map(Object.entries(doubleDanTaskAlternatives)
+  .map(([key, alternatives]) => [key, { alternatives }]));
 
 // 时间戳通常是 number；也接收协议解码留下的 int64，拒绝失真或无效数值。
 function integer(value) {
@@ -71,7 +76,41 @@ function hasOpenFestival(client, taskKey, alternatives, now) {
   });
 }
 
+function hasOpenDoubleDan(client, taskKey, alternatives, now) {
+  return (Array.isArray(client?.festivals) ? client.festivals : []).some(row => {
+    if (row?.type !== DOUBLE_DAN_TYPE) return false;
+    const subs = Array.isArray(row.subActivity) ? row.subActivity : [];
+    const openTypes = new Set(subs.filter(sub => {
+      if (!sub || typeof sub !== 'object') return false;
+      if (taskKey === 'doubleDanWish' && integer(sub.instanceId) !== 1) return false;
+      const window = festivalTaskWindow(row, sub);
+      return window && window.startTime <= now && now < window.endTime;
+    }).map(sub => integer(sub.subActivityType)));
+    return alternatives.some(required => required.every(type => openTypes.has(type)));
+  });
+}
+
+function hasOpenStocking(client, now) {
+  return (Array.isArray(client?.festivals) ? client.festivals : []).some(row => row?.type === DOUBLE_DAN_TYPE
+    && (Array.isArray(row.limitTimeItem) ? row.limitTimeItem : []).some(window => {
+      if (window?.item !== STOCKING_LIMIT_TYPE) return false;
+      const start = integer(window.openTime), end = integer(window.closeTime);
+      return start > 0 && end >= start && start <= now && now <= end;
+    }));
+}
+
 export function isActivityTaskAvailable(taskKey, client = null) {
+  if (taskKey === 'doubleDanPlant') {
+    if (!client) return true;
+    const offset = Number.isFinite(client.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
+    return hasOpenStocking(client, (Date.now() + offset) / 1000);
+  }
+  const doubleRule = doubleDanRules.get(taskKey);
+  if (doubleRule) {
+    if (!client) return true;
+    const offset = Number.isFinite(client.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
+    return hasOpenDoubleDan(client, taskKey, doubleRule.alternatives, (Date.now() + offset) / 1000);
+  }
   const rule = taskRules.get(taskKey);
   if (!rule) return true;
   const offset = Number.isFinite(client?.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
@@ -89,7 +128,7 @@ const timedTasks = {
   beautyWindow: ['beautyGift', 'beautyVotes'],
 };
 export const activityTimeTasks = [...new Set([
-  ...taskRules.keys(), ...Object.values(weeklyTasks).flat(), ...Object.values(timedTasks).flat(), 'newbieLogin',
+  ...taskRules.keys(), ...doubleDanRules.keys(), ...doubleDanTaskKeys, ...Object.values(weeklyTasks).flat(), ...Object.values(timedTasks).flat(), 'newbieLogin',
 ])];
 
 // Only live connection snapshots supply execution deadlines. The display archive
@@ -113,6 +152,22 @@ export function nextActivityBoundary(client, enabled = () => true, after = Date.
         if (!types.has(integer(sub?.subActivityType))) continue;
         const window = festivalTaskWindow(row, sub, key);
         if (window) add(window.startTime, window.endTime);
+      }
+    }
+    if (row?.type === DOUBLE_DAN_TYPE) {
+      for (const [key, rule] of doubleDanRules) {
+        if (!enabled(key)) continue;
+        const types = new Set(rule.alternatives.flat());
+        for (const sub of subs) {
+          if (!types.has(integer(sub?.subActivityType))) continue;
+          if (key === 'doubleDanWish' && integer(sub?.instanceId) !== 1) continue;
+          const window = festivalTaskWindow(row, sub, key);
+          if (window) add(window.startTime, window.endTime);
+        }
+      }
+      if (enabled('doubleDanPlant')) for (const window of Array.isArray(row.limitTimeItem) ? row.limitTimeItem : []) {
+        if (window?.item !== STOCKING_LIMIT_TYPE) continue;
+        add(integer(window.openTime), integer(window.closeTime));
       }
     }
   }

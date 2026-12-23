@@ -25,7 +25,7 @@ export function chrome() {
   return renderToStaticMarkup(<header>
     <div className="headline">
       <div className="mast">
-        <span className="mast-icon"><Ship aria-hidden="true" /></span><h1>疯狂水世界</h1><span className="brand-label">航行控制台</span>
+        <span className="mast-icon"><Ship aria-hidden="true" /></span><h1>Crazy Water World</h1><span className="brand-label">航行控制台</span>
         <Button id="console-version-open" type="button" variant="outline" size="sm" hidden aria-haspopup="dialog" aria-controls="console-version-warning"><RefreshCw aria-hidden="true" />页面已过期</Button>
       </div>
       <div className="connection">
@@ -270,6 +270,7 @@ export function templates() {
             <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="worlds" aria-haspopup="dialog" aria-controls="account-worlds-dialog">区服管理</Button>
             <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="login-settings" aria-haspopup="dialog" aria-controls="account-login-dialog">登录设置</Button>
             <Button type="button" variant="outline" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="select">切换账号</Button>
+            <Button type="button" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="relogin" aria-haspopup="dialog" aria-controls="account-add-dialog" hidden>重新登录</Button>
             <Button type="button" size="sm" className="px-1 text-xs sm:px-1.5 sm:text-sm" data-account-action="loop">开始挂机</Button>
           </div>
         </CardFooter>

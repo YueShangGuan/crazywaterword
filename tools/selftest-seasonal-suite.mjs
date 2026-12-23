@@ -72,29 +72,22 @@ await test('军备五档积分与专属免费格分别领取，商城普通包�
   );
   assert.equal(f.state.writes.length, 2);
 });
-await test('走江积分、战令及免费/广告助力分别回读，二次检查无重复', async () => {
+await test('1.16 走江战令及免费助力分别回读，二次检查无重复', async () => {
   const f = setup();
   for (let i = 0; i < 2; i++)
     for (const key of ['riverScore', 'riverPass', 'riverHelp']) await f.run(riverActivity, key);
   assert.deepEqual(
     f.state.writes.map((r) => r.name),
-    [
-      'SnowballClaimRewardRequest',
-      'BattlePassGotRewardRequest',
-      'SnowballClaimGiftRequest',
-      'WatchAdvRequest',
-      'GotAdvRewardRequest'
-    ]
+    ['BattlePassGotRewardRequest', 'SnowballClaimGiftRequest']
   );
   assert.equal(f.sent('BattlePassGotRewardRequest')[0].body.type, 10);
-  assert.deepEqual(f.sent('GotAdvRewardRequest')[0].body, { type: 4, id: 1001 });
+  assert.equal(f.sent('SnowballClaimGiftRequest')[0].body.packId, 1000);
+  // 1.16 配置已移除积分档位奖励表与付费广告助力礼包 1001。
+  assert.equal(f.sent('SnowballClaimRewardRequest').length, 0);
+  assert.equal(f.sent('GotAdvRewardRequest').length, 0);
 });
-await test('广告权益不足等待后领取，活动未开放不读写活动协议', async () => {
+await test('活动未开放不读写活动协议', async () => {
   const f = setup();
-  f.player.vip.vipLevel = 0;
-  f.settings.ads = { noPrivilege: false, waitSeconds: 0.01 };
-  await f.run(riverActivity, 'riverHelp');
-  assert.equal(f.sent('GotAdvRewardRequest').length, 1);
   f.client.festivals[0].subActivity[0].openTime = f.now + 100;
   const before = f.state.reads.length;
   await f.run(riverActivity, 'riverScore');

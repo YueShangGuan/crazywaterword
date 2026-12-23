@@ -1,4 +1,5 @@
 import { createOperationLog } from './operation-log.mjs';
+import { markTicketDispatching, markTicketTracked } from './usage-ledger.mjs';
 
 // Business modules own their confirmation evidence. This helper only manages
 // one reservation and distinguishes a rejected write from an uncertain result.
@@ -25,6 +26,8 @@ export function createPendingOperation(ledger, {
     reserve(...args) {
       if (ticket || settled) throw new Error('操作已经预留或结算');
       ticket = ledger.reserve(...args);
+      const tracked = markTicketTracked(ticket);
+      if (tracked === false) throw new Error('账本操作阶段绑定失败，已停止发送');
       if (client) log = createOperationLog(client, {
         ticket, operationId: ticket.id, dedupeKey: args[3]?.uniqueKey, module, request, label,
       });
@@ -33,13 +36,15 @@ export function createPendingOperation(ledger, {
     async send(work) {
       if (started || settled) throw new Error('操作已经提交，不能重复发送');
       started = true;
+      const persisted = markTicketDispatching(ticket);
+      if (persisted === false) throw new Error('待确认记录已失效，已停止发送');
       const result = await work();
       sent = true;
       return result;
     },
-    confirm() {
+    confirm(details) {
       if (!ticket || settled) return;
-      ledger.confirm(ticket);
+      ledger.confirm(ticket, details);
       settled = true;
       finishLog('confirmed', 'confirmed');
     },

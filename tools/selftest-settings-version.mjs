@@ -69,6 +69,38 @@ try {
     assert.deepEqual(settingsFromNative({}).worldBoss.fleetPresets, []);
   });
 
+  test('主线多阵容选择：旧单选自动换算为列表，多选镜像首条并拒绝非法组合', () => {
+    const formation = { presetId: 1, heroPositions: [{ heroId: 'a', pos: { x: 4, y: 4 } }], petUid: '0' };
+    const presets = [{ id: 'p1', name: '一号', formation }, { id: 'p2', name: '二号', formation }];
+    // 旧存档只带单个 mainlinePresetId：读取与导入都换算成单元素列表，语义不变。
+    for (const legacy of ['', 'p1', 'recommend']) {
+      const old = defaultSettings();
+      old.lineups = { presets, mainlinePresetId: legacy, trialPresets: [] };
+      delete old.lineups.mainlinePresetIds;
+      const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 79, settings: old });
+      assert.deepEqual(migrated.lineups.mainlinePresetIds, legacy ? [legacy] : []);
+      assert.equal(migrated.lineups.mainlinePresetId, legacy);
+      assert.deepEqual(validateSettings(old).lineups, migrated.lineups, '旧页面保存兼容单选字段');
+      assert(!Object.hasOwn(old.lineups, 'mainlinePresetIds'), '不修改输入');
+    }
+    // 新格式：列表是唯一真源，mainlinePresetId 镜像首条；往返保存保持一致。
+    const settings = defaultSettings();
+    settings.lineups.presets = presets;
+    settings.lineups.mainlinePresetIds = ['p1', 'p2'];
+    settings.lineups.mainlinePresetId = 'p1';
+    const validated = validateSettings(settings);
+    assert.deepEqual(validated.lineups.mainlinePresetIds, ['p1', 'p2']);
+    assert.deepEqual(importAutomationSettings(exportAutomationSettings(settings)), validated);
+    // 独占值不能与预设同选；未知与重复编号拒绝。
+    for (const ids of [['recommend', 'p1'], ['p1', 'p1'], ['missing'], ['recommend', 'recommend'], ['p1', '']]) {
+      const invalid = structuredClone(settings); invalid.lineups.mainlinePresetIds = ids;
+      assert.throws(() => validateSettings(invalid), error => !!error.fields?.lineups);
+    }
+    // 镜像不一致时以列表为准重新派生。
+    const stale = structuredClone(settings); stale.lineups.mainlinePresetId = 'recommend';
+    assert.equal(validateSettings(stale).lineups.mainlinePresetId, 'p1');
+  });
+
   test('城战在线奖励合并两个旧选择，关闭后重载与导出只保留统一开关', () => {
     assert.deepEqual(automationTasks.filter(task => ['worldOnline', 'worldOnlineRewards'].includes(task.key)).map(task => task.label), ['领取城战在线奖励']);
     for (const old of [true, false]) for (const current of [true, false]) {
@@ -555,19 +587,31 @@ try {
     assert.deepEqual(importAutomationSettings({ format: SETTINGS_FORMAT, version: 26, settings: old }), expected);
     assert.deepEqual(saveAutomationSettings('old', old, { file, revision: 1 }).settings, expected);
   });
-  test('旧账号默认关闭两项提前召回，两项分钟数可独立往返保存', () => {
+  test('旧账号默认关闭两项提前召回并补默认15分钟停止派遣，旧召回名单沿用参与舰队且可独立修改', () => {
     const old = defaultSettings();
-    for (const group of ['cityWar','treasure']) { delete old[group].recallSilicon; delete old[group].recallLeadMinutes; }
+    for (const group of ['cityWar','treasure']) {
+      delete old[group].recallSilicon; delete old[group].recallFleetIds;
+      delete old[group].recallLeadMinutes; delete old[group].stopDispatchLeadMinutes;
+      old[group].fleetIds = ['1远征船', '2远征船'];
+    }
     const migrated = importAutomationSettings({ format: SETTINGS_FORMAT, version: 27, settings: old });
     for (const group of ['cityWar','treasure']) {
       assert.equal(migrated[group].recallSilicon, false);
+      assert.deepEqual(migrated[group].recallFleetIds, ['1远征船', '2远征船']);
       assert.equal(migrated[group].recallLeadMinutes, 5);
-      for (const value of [0, 1441, 0.5, '10']) {
-        assert.throws(() => validateSettings({ ...migrated, [group]: { ...migrated[group], recallLeadMinutes: value } }));
+      assert.equal(migrated[group].stopDispatchLeadMinutes, 15);
+      for (const field of ['recallLeadMinutes', 'stopDispatchLeadMinutes']) for (const value of [0, 1441, 0.5, '10']) {
+        assert.throws(() => validateSettings({ ...migrated, [group]: { ...migrated[group], [field]: value } }));
+      }
+      for (const value of [['1远征船', '1远征船'], ['1远征船', 5], '1远征船']) {
+        assert.throws(() => validateSettings({ ...migrated, [group]: { ...migrated[group], recallFleetIds: value } }));
       }
     }
-    Object.assign(migrated.cityWar, { recallSilicon: true, recallLeadMinutes: 8 });
-    migrated.treasure.recallLeadMinutes = 3;
+    Object.assign(migrated.cityWar, { recallSilicon: true, recallFleetIds: ['1远征船'], recallLeadMinutes: 8, stopDispatchLeadMinutes: 16 });
+    migrated.treasure.recallLeadMinutes = 3; migrated.treasure.stopDispatchLeadMinutes = 0; // 显式写入仍须通过严格校验
+    assert.throws(() => validateSettings(migrated));
+    migrated.treasure.stopDispatchLeadMinutes = 20;
+    migrated.treasure.recallFleetIds = ['3远征船'];
     assert.deepEqual(importAutomationSettings(exportAutomationSettings(migrated)), migrated);
   });
   test('版本28旧配置加载、导入和保存时移除钓具预留金币', () => {
@@ -866,10 +910,17 @@ try {
       expected.afk = { claimIntervalHours: 0 };
       expected.seasonMerit = { enabled: false, targetRank: 0, leadMinutes: 0 };
       expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false,
+        reserveStamina: 0, limitedOrders: false,
         useSupplies: false,
         unlockFloors: false, clean: false, tech: false, upgrade: false,
         checkEverySeconds: 300 };
       expected.schedule.afkUpgrade = false;
+      expected.schedule.onlineGiftRewards = false;
+      Object.assign(expected.schedule, { doubleDanSign: false, doubleDanActive: false, doubleDanDeal: false,
+        doubleDanKoi: false, doubleDanParty: false, doubleDanPartyPass: false, doubleDanWish: false, doubleDanPlant: false });
+      expected.activityAutomation.doubleDan = false;
+      expected.activityAutomation.doubleDanBasketOrders = false;
+      expected.lineups.mainlinePresetIds = [];
       Object.assign(expected.weeklyActivity, { antiqueRecruitTickets: false, antiqueTicketLimit: 0 });
       expected.museum.targetFragments = [];
       expected.museum.unlockCases = false;
@@ -879,6 +930,13 @@ try {
       expected.alliance.memberIds = [];
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
+      expected.silicon.seniorOnlyAfter = 0;
+      Object.assign(expected.silicon, { fallbackEnabled: false, fallbackReserveMinutes: 0, fallbackRetreatLow: false, fallbackTiers: ['PURPLE', 'BLUE'] });
+      Object.assign(expected.treasure, { checkJitterPercent: 0, actionDelaySeconds: 0 });
+      Object.assign(expected.silicon, { checkJitterPercent: 0, actionDelaySeconds: 0 });
+      expected.treasure.stopDispatchLeadMinutes = 15;
+      expected.treasure.recallFleetIds = [];
+      Object.assign(expected.cityWar, { fallbackAttackPriority: 'fewestAllied', fallbackDefencePriority: 'fewestAllied', stopDispatchLeadMinutes: 15, recallFleetIds: [] });
       const entry = { settingsVersion: document.version, revision: 7, settings: document.settings };
       fs.writeFileSync(file, JSON.stringify({ version: document.version, accounts: { merchant: entry, other: entry } }));
       const bytes = fs.readFileSync(file);
@@ -1005,7 +1063,7 @@ try {
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 79);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 81);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

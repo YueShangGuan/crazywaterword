@@ -8,6 +8,8 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { runStages, createStageTask } from '../src/stages.mjs';
 import { challengeTrial, runTrialStages, createTrialTask } from '../src/trials.mjs';
 import { createChallengeRun, runChallengeRound } from '../src/challenge-automation.mjs';
+import { advanceMainlinePreset, mainlinePresetLabel, selectedSavedLineup,
+  advanceTrialPreset, resetTrialPreset, trialPresetLabel } from '../src/lineup-execution.mjs';
 import { runLoop } from '../src/loop.mjs';
 import { serviceStageAuto } from '../src/progress-automation.mjs';
 import { defaultSettings, createUsageLedger } from '../src/automation-settings.mjs';
@@ -23,7 +25,7 @@ const pending = () => {
 function fixture() {
   const client = new EventEmitter();
   client.connected = true;
-  const player = { playerId: 'lineup-test', level: 30, mainlineStage: 1, worldId: 1001001, scenarioId: 1 };
+  const player = { playerId: '9001', level: 30, mainlineStage: 1, worldId: 1001001, scenarioId: 1 };
   const config = { tables: {
     StageCfg: { data: [1, 2, 3].map(stage => ({ stage, playerLevel: 1 })) },
     TrialRaidCfg: { data: [{ raidId: 1, title: '模拟试炼' }] },
@@ -505,6 +507,185 @@ await test('CLI读取保存阵容并先恢复遗留记录，预览只读且保�
     } else assert.deepEqual(calls, ['recover', 'run', 'execute', 'stop']);
     assert.equal(handlers.size, 0, 'CLI退出时必须清理停止信号处理器');
   }
+});
+
+await test('主线多阵容：选择按轮换下标解析，失败推进，换关或改选重置回第一条', async () => {
+  const player = { playerId: '9002', worldId: 7, mainlineStage: 5 };
+  const formation = { presetId: 1, heroPositions: [{ heroId: 'a', pos: { x: 1, y: 1 } }], petUid: '0' };
+  const settings = defaultSettings();
+  settings.lineups.presets = [
+    { id: 'p1', name: '一号', formation }, { id: 'p2', name: '二号', formation }, { id: 'p3', name: '三号', formation },
+  ];
+  settings.lineups.mainlinePresetIds = ['p1', 'p2', 'p3'];
+  settings.lineups.mainlinePresetId = 'p1';
+  const pick = () => selectedSavedLineup(settings, { player })?.id;
+  assert.equal(pick(), 'p1');
+  assert.equal(pick(), 'p1', '同一关重复读取不推进下标');
+  assert.equal(advanceMainlinePreset(player), true);
+  assert.equal(pick(), 'p2');
+  assert.equal(mainlinePresetLabel(player), '第 2/3 条');
+  assert.equal(advanceMainlinePreset(player), true);
+  assert.equal(pick(), 'p3');
+  assert.equal(advanceMainlinePreset(player), false, '全部尝试后返回 false');
+  assert.equal(pick(), 'p3');
+  player.mainlineStage = 6;
+  assert.equal(pick(), 'p1', '换关自动回到第一条');
+  settings.lineups.mainlinePresetIds = ['p2', 'p3'];
+  settings.lineups.mainlinePresetId = 'p2';
+  assert.equal(pick(), 'p2', '改选列表后重置回新列表第一条');
+  settings.lineups.mainlinePresetIds = ['p3'];
+  settings.lineups.mainlinePresetId = 'p3';
+  assert.equal(pick(), 'p3', '单选不走轮换状态');
+  assert.equal(selectedSavedLineup(settings, { player }).name, '三号');
+});
+
+await test('手动主线 runStages 多阵容：失败预算耗尽换下一条，通关后重置，全部尝试后停止', async () => {
+  const f = fixture();
+  f.won = false;
+  let index = 0;
+  const rotate = {
+    advance: () => index + 1 < 2 ? (index += 1, true) : false,
+    label: () => '第 ' + (index + 1) + '/2 条',
+    reset: () => { index = 0; },
+  };
+  const result = await runStages(f.client, f.player, f.config, {
+    allowMutate: true, maxFailures: 1, wait: async () => {}, schedule: f.schedule,
+    executeBattle: f.executeBattle, rotate,
+  });
+  assert.equal(result.wins, 0);
+  assert.match(result.reason, /连续战败 1 次，已停止/);
+  assert.match(result.reason, /所选阵容已全部尝试/);
+  assert.deepEqual(f.writes.map(write => write.body.stage), [1, 1]);
+
+  // 先败后胜：进入新关卡后轮换重置回第一条，再连败两条阵容后停止。
+  const replay = fixture();
+  let battles = 0, cursor = 0;
+  replay.won = false;
+  const replayRotate = {
+    advance: () => cursor + 1 < 2 ? (cursor += 1, true) : false,
+    label: () => '第 ' + (cursor + 1) + '/2 条',
+    reset: () => { cursor = 0; },
+  };
+  const outcome = await runStages(replay.client, replay.player, replay.config, {
+    allowMutate: true, maxFailures: 1, wait: async () => {}, schedule: replay.schedule,
+    executeBattle: replay.executeBattle, rotate: replayRotate,
+    onBattle: () => { if (++battles === 1) replay.won = true; else if (battles === 2) replay.won = false; },
+  });
+  assert.equal(outcome.wins, 1);
+  assert.deepEqual(replay.writes.map(write => write.body.stage), [1, 1, 2, 2]);
+  assert.match(outcome.reason, /所选阵容已全部尝试/);
+});
+
+await test('手动挑战任务把轮换传给 runStages，战败原因标注当前阵容', async () => {
+  const f = fixture();
+  f.won = false;
+  let index = 0;
+  const rotate = {
+    advance: () => index === 0 ? (index = 1, true) : false,
+    label: () => '第 ' + (index + 1) + '/2 条',
+    reset: () => { index = 0; },
+  };
+  const task = createStageTask();
+  task.start({ maxFailures: 1 }, async () => ({ client: f.client, player: f.player, config: f.config, ...f.options }), null, rotate);
+  await finishTask(task);
+  assert.equal(task.view().running, false);
+  assert.deepEqual(f.writes.map(write => write.body.stage), [1, 1]);
+  assert.match(task.view().reason, /连续战败 1 次，已停止/);
+  assert.match(task.view().reason, /所选阵容已全部尝试/);
+});
+
+await test('挂机主线多阵容：战败达到次数切换下一条，全部尝试后停止该挑战', async () => {
+  const f = fixture();
+  f.settings.progression.trials = false;
+  const formation = { presetId: 1, heroPositions: [{ heroId: 'a', pos: { x: 1, y: 1 } }], petUid: '0' };
+  f.settings.lineups.presets = [{ id: 'm1', name: '一号', formation }, { id: 'm2', name: '二号', formation }];
+  f.settings.lineups.mainlinePresetIds = ['m1', 'm2'];
+  f.settings.lineups.mainlinePresetId = 'm1';
+  f.won = false;
+  // 生产上执行器每场战斗解析选择时创建轮换状态；这里等价预创建。
+  assert.equal(selectedSavedLineup(f.settings, { player: f.player }).id, 'm1');
+  for (let round = 0; round < 3; round++) await f.round();
+  assert.match(f.state.mainline.reason, /切换下一条阵容（第 2\/2 条）/);
+  for (let round = 0; round < 3; round++) await f.round();
+  assert.equal(f.state.mainline.halted, true);
+  assert.match(f.state.mainline.reason, /阵容已全部尝试/);
+});
+
+
+await test('副本多阵容：选择按轮换下标解析，失败推进，改选或通关重置回第一条', async () => {
+  const player = { playerId: '9003', worldId: 7 };
+  const formation = { presetId: 1, heroPositions: [{ heroId: 'a', pos: { x: 1, y: 1 } }], petUid: '0' };
+  const settings = defaultSettings();
+  settings.lineups.presets = [
+    { id: 't1', name: '副本一号', formation }, { id: 't2', name: '副本二号', formation },
+  ];
+  settings.lineups.trialPresets = [{ raidId: '1', presetIds: ['t1', 't2'], presetId: 't1' }];
+  const pick = () => selectedSavedLineup(settings, { mode: 'trial', raidId: 1, player })?.id;
+  assert.equal(pick(), 't1');
+  assert.equal(pick(), 't1', '同关重复读取不推进下标');
+  assert.equal(advanceTrialPreset(player, 1), true);
+  assert.equal(pick(), 't2');
+  assert.equal(trialPresetLabel(player, 1), '第 2/2 条');
+  assert.equal(advanceTrialPreset(player, 1), false, '全部尝试后返回 false');
+  assert.equal(pick(), 't2');
+  resetTrialPreset(player, 1);
+  assert.equal(pick(), 't1', '通关重置回第一条');
+  settings.lineups.trialPresets = [{ raidId: '1', presetIds: ['t2'], presetId: 't2' }];
+  assert.equal(pick(), 't2', '改选列表后重置回新列表第一条');
+  settings.lineups.trialPresets = [{ raidId: '1', presetId: 't1' }];
+  assert.equal(pick(), 't1', '旧格式单选不走轮换状态');
+});
+
+await test('副本手动推关多阵容：失败预算耗尽换下一条，通关后重置，全部尝试后停止', async () => {
+  const f = fixture();
+  f.won = false;
+  let index = 0;
+  const rotate = {
+    advance: () => index + 1 < 2 ? (index += 1, true) : false,
+    label: () => '第 ' + (index + 1) + '/2 条',
+    reset: () => { index = 0; },
+  };
+  const result = await runTrialStages(f.client, f.player, f.config, 1, {
+    maxFailures: 1, wait: async () => {}, schedule: f.schedule, executeBattle: f.executeBattle, rotate,
+  });
+  assert.equal(result.wins, 0);
+  assert.match(result.reason, /连续失败 1 次，已停止/);
+  assert.match(result.reason, /所选阵容已全部尝试/);
+  assert.deepEqual(f.writes.map(write => write.body.stageId), [101, 101]);
+
+  // 先败后胜：进入新关卡后轮换重置回第一条，再连败两条阵容后停止。
+  const replay = fixture();
+  let battles = 0, cursor = 0;
+  replay.won = false;
+  const replayRotate = {
+    advance: () => cursor + 1 < 2 ? (cursor += 1, true) : false,
+    label: () => '第 ' + (cursor + 1) + '/2 条',
+    reset: () => { cursor = 0; },
+  };
+  const outcome = await runTrialStages(replay.client, replay.player, replay.config, 1, {
+    maxFailures: 1, wait: async () => {}, schedule: replay.schedule,
+    executeBattle: replay.executeBattle, rotate: replayRotate,
+    onBattle: () => { if (++battles === 1) replay.won = true; else if (battles === 2) replay.won = false; },
+  });
+  assert.equal(outcome.wins, 1);
+  assert.deepEqual(replay.writes.map(write => write.body.stageId), [101, 101, 102, 102]);
+  assert.match(outcome.reason, /所选阵容已全部尝试/);
+});
+
+await test('挂机副本多阵容：战败达到次数切换下一条，全部尝试后停止该挑战', async () => {
+  const f = fixture();
+  f.settings.progression.mainline = false;
+  const formation = { presetId: 1, heroPositions: [{ heroId: 'a', pos: { x: 1, y: 1 } }], petUid: '0' };
+  f.settings.lineups.presets = [{ id: 'm1', name: '一号', formation }, { id: 'm2', name: '二号', formation }];
+  f.settings.lineups.trialPresets = [{ raidId: '1', presetIds: ['m1', 'm2'], presetId: 'm1' }];
+  f.won = false;
+  // 生产上执行器每场战斗解析选择时创建轮换状态；这里等价预创建。
+  assert.equal(selectedSavedLineup(f.settings, { mode: 'trial', raidId: 1, player: f.player }).id, 'm1');
+  for (let round = 0; round < 3; round++) await f.round();
+  assert.match(f.state.trials[1].reason, /切换下一条阵容（第 2\/2 条）/);
+  for (let round = 0; round < 3; round++) await f.round();
+  assert.equal(f.state.trials[1].halted, true);
+  assert.match(f.state.trials[1].reason, /阵容已全部尝试/);
 });
 
 console.log(`阵容挑战执行器 ${passed}/${passed} 通过`);

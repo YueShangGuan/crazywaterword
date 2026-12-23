@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createWechatQrSession } from '../src/wechat/qr-session.mjs';
 import { createWechatHttp } from '../src/wechat/http.mjs';
+import { APPSTORE_USER_AGENT, APPSTORE_REFERER } from '../src/wechat/appstore-device.mjs';
 import { fetchWechatLoginBuffer, validateLoginBuffer, WECHAT_BUFFER_URL } from '../src/wechat/login-buffer.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42Y42Y=', 'base64');
@@ -11,6 +12,9 @@ const credentials = { openid: 'fixture-open', accessToken: 'fixture-access', ref
 const success = () => new Response(JSON.stringify({ code: 0, ext_info: { list_s: { login_buffer: { value: [buffer] } } } }), { headers: { 'content-type': 'application/json' } });
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const turn = () => new Promise(resolve => setImmediate(resolve));
+const fakeGuid = 'a'.repeat(32), fakeQimei = 'b'.repeat(36);
+const fakeDevice = () => ({ guid: fakeGuid, qimei36: fakeQimei, ensure: async () => {}, close() {} });
+const createSession = options => createWechatQrSession(Object.assign({ createDevice: async () => fakeDevice() }, options));
 let passed = 0;
 async function test(name, fn) { await fn(); passed++; console.log('通过：' + name); }
 
@@ -55,10 +59,10 @@ await test('票据响应要求显式整数成功码，不把拒绝或含敏感�
   await assert.rejects(fetchWechatLoginBuffer({ ...credentials, accessToken: 'bad\r\nheader' }, { fetcher: () => { throw Error('must not fetch'); } }), /完整凭据/);
 });
 
-await test('扫码状态和应用宝固定state与参考协议一致，凭据只保留在内部内存', async () => {
+await test('扫码状态和应用宝动态设备与回调身份一致，凭据只保留在内部内存', async () => {
   const statuses = ['408', '404', "405;window.wx_code='fixture-authorization'"];
   const f = fixture({ poll: () => new Response('window.wx_errcode=' + statuses.shift() + ';') });
-  const session = await createWechatQrSession({ fetcher: f.fetcher });
+  const session = await createSession({ fetcher: f.fetcher });
   assert.equal(session.qrImage, 'data:image/png;base64,' + image.toString('base64'));
   assert.equal((await session.poll()).phase, 'waiting');
   assert.equal((await session.poll()).phase, 'scanned');
@@ -67,9 +71,13 @@ await test('扫码状态和应用宝固定state与参考协议一致，凭据只
   assert.equal(await session.getLoginBuffer(), buffer);
   assert.equal(await session.getLoginBuffer(), buffer);
   const initial = f.calls[0].url, callback = f.calls.find(call => call.url.pathname === '/pc_yyb/pcyyb_oauth');
-  assert.equal(initial.searchParams.get('state'), 'web');
+  assert.equal(initial.searchParams.get('state'), fakeGuid);
   assert.equal(callback.url.searchParams.get('state'), initial.searchParams.get('state'));
-  assert.equal(callback.options.headers.get('cookie'), null, '微信Cookie不能发送给应用宝');
+  assert.equal(f.calls[0].options.headers.get('user-agent'), APPSTORE_USER_AGENT);
+  assert.equal(callback.options.headers.get('user-agent'), APPSTORE_USER_AGENT);
+  assert.equal(callback.options.headers.get('referer'), APPSTORE_REFERER);
+  assert.equal(callback.options.headers.get('cookie'), 'guid=' + fakeGuid + '; qimei36=' + fakeQimei);
+  assert(!callback.options.headers.get('cookie').includes('wxsession'), '微信Cookie不能发送给应用宝');
   assert.equal(f.calls.filter(call => call.url.href === WECHAT_BUFFER_URL).length, 1);
   assert.equal(f.calls.find(call => call.url.hostname === 'long.open.weixin.qq.com').options.headers.get('cookie'), 'wxsession=wx-only');
   assert(!JSON.stringify(session).includes('fixture-access')); session.close();
@@ -84,7 +92,7 @@ await test('授权身份摘要仅供内部稳定设备派生，不可枚举且�
       headers.append('set-cookie', 'accesstoken=fixture-access; Path=/; Secure');
       return new Response('authorized', { headers });
     } });
-    return createWechatQrSession({ fetcher: f.fetcher });
+    return createSession({ fetcher: f.fetcher });
   };
   const first = await create('openid-a'), again = await create('openid-a'), second = await create('openid-b');
   try {
@@ -137,7 +145,7 @@ await test('授权回调设置完整Cookie后跳转即可取票据，不访问�
     }
     return new Response('', { status: 302, headers });
   } });
-  const session = await createWechatQrSession({ fetcher: f.fetcher }), stages = [];
+  const session = await createSession({ fetcher: f.fetcher }), stages = [];
   try {
     await session.poll();
     const result = await session.getLoginBuffer({ onStage: name => {
@@ -170,7 +178,7 @@ await test('带引号的Cookie去掉外层引号，签名字段保留原百分�
     assert.equal(options.headers.get('cookie'), 'openid=fixture%2Bid; accesstoken=fixture%2Btoken; refreshtoken=fixture%2Brefresh');
     return success();
   } });
-  const session = await createWechatQrSession({ fetcher: f.fetcher });
+  const session = await createSession({ fetcher: f.fetcher });
   try { await session.poll(); assert.equal(await session.getLoginBuffer(), buffer); assert.equal(ticketRequests, 1); }
   finally { session.close(); }
   const transport = createWechatHttp({ fetcher: async () => {
@@ -218,9 +226,9 @@ await test('旧Cookie、缺失凭据或HTTP失败不能完成回调，其他请�
 });
 
 await test('二维码图片、状态响应和响应长度严格检查，不接受HTML或执行脚本', async () => {
-  for (const qrImage of [Buffer.from('<html>blocked</html>'), png]) await assert.rejects(createWechatQrSession({ fetcher: fixture({ qrImage }).fetcher }), /图片无效/);
-  await assert.rejects(createWechatQrSession({ fetcher: fixture({ html: '<img src="/connect/qrcode/../escape">' }).fetcher }), /获取微信登录二维码/);
-  const session = await createWechatQrSession({ fetcher: fixture({ poll: () => new Response("window.wx_errcode=405;window.wx_code='bad</script>';throw Error('secret')") }).fetcher });
+  for (const qrImage of [Buffer.from('<html>blocked</html>'), png]) await assert.rejects(createSession({ fetcher: fixture({ qrImage }).fetcher }), /图片无效/);
+  await assert.rejects(createSession({ fetcher: fixture({ html: '<img src="/connect/qrcode/../escape">' }).fetcher }), /获取微信登录二维码/);
+  const session = await createSession({ fetcher: fixture({ poll: () => new Response("window.wx_errcode=405;window.wx_code='bad</script>';throw Error('secret')") }).fetcher });
   await assert.rejects(session.poll(), /有效凭据/); session.close();
   const transport = createWechatHttp({ fetcher: async () => new Response(new Uint8Array(20)) });
   await assert.rejects(transport.request('https://open.weixin.qq.com/', { maxBytes: 10 }), /响应过大/);
@@ -230,10 +238,10 @@ await test('二维码图片、状态响应和响应长度严格检查，不接�
 await test('二维码过期和用户取消不会继续授权请求', async () => {
   let time = 1000;
   const f = fixture();
-  const session = await createWechatQrSession({ fetcher: f.fetcher, now: () => time, ttlMs: 100 });
+  const session = await createSession({ fetcher: f.fetcher, now: () => time, ttlMs: 100 });
   const count = f.calls.length; time += 101;
   await assert.rejects(session.poll(), /过期/); assert.equal(f.calls.length, count); session.close();
-  const cancelled = await createWechatQrSession({ fetcher: fixture({ poll: () => new Response('window.wx_errcode=403;') }).fetcher });
+  const cancelled = await createSession({ fetcher: fixture({ poll: () => new Response('window.wx_errcode=403;') }).fetcher });
   assert.equal((await cancelled.poll()).phase, 'expired'); assert.equal(cancelled.qrImage, '');
   await assert.rejects(cancelled.getLoginBuffer(), /重新获取/); cancelled.close();
 });
@@ -241,7 +249,7 @@ await test('二维码过期和用户取消不会继续授权请求', async () =>
 await test('临近二维码到期扫码成功后有独立授权期限，跨原期限可完成但不会无限续期', async () => {
   let time = 0;
   const f = fixture({ loginBuffer: () => { time = 300001; return success(); } });
-  const session = await createWechatQrSession({ fetcher: f.fetcher, now: () => time });
+  const session = await createSession({ fetcher: f.fetcher, now: () => time });
   time = 299000;
   assert.deepEqual(await session.poll(), { phase: 'authorized' });
   assert.equal(session.expiresAt, 300000, '对外保留原二维码到期时间');
@@ -256,14 +264,14 @@ await test('临近二维码到期扫码成功后有独立授权期限，跨原�
 await test('轮询与取票据各自单飞，调用者中断不接受晚到结果', async () => {
   const gate = deferred(); let polls = 0;
   const f = fixture({ poll: () => { polls++; return gate.promise; } });
-  const session = await createWechatQrSession({ fetcher: f.fetcher });
+  const session = await createSession({ fetcher: f.fetcher });
   const first = session.poll(), second = session.poll(); await turn(); assert.equal(polls, 1);
   gate.resolve(new Response("window.wx_errcode=405;window.wx_code='fixture-code';"));
   await Promise.all([first, second]);
   await Promise.all([session.getLoginBuffer(), session.getLoginBuffer()]);
   assert.equal(f.calls.filter(call => call.url.pathname === '/pc_yyb/pcyyb_oauth').length, 1);
   assert.equal(f.calls.filter(call => call.url.href === WECHAT_BUFFER_URL).length, 1); session.close();
-  const late = deferred(); const aborted = await createWechatQrSession({ fetcher: fixture({ poll: () => late.promise }).fetcher });
+  const late = deferred(); const aborted = await createSession({ fetcher: fixture({ poll: () => late.promise }).fetcher });
   const waiting = aborted.poll(); await turn(); aborted.close();
   await assert.rejects(waiting, { name: 'AbortError' });
   late.resolve(new Response("window.wx_errcode=405;window.wx_code='late-code';")); await turn();
@@ -272,13 +280,13 @@ await test('轮询与取票据各自单飞，调用者中断不接受晚到结�
 
 await test('授权回调失败不重复消费code，取票据临时失败只重试取票据', async () => {
   let callbacks = 0;
-  const failed = await createWechatQrSession({ fetcher: fixture({ callback: () => { callbacks++; throw Error('fixture-access'); } }).fetcher });
+  const failed = await createSession({ fetcher: fixture({ callback: () => { callbacks++; throw Error('fixture-access'); } }).fetcher });
   await failed.poll();
   await assert.rejects(failed.getLoginBuffer(), error => !error.message.includes('fixture-access'));
   await assert.rejects(failed.getLoginBuffer(), /重新获取/); assert.equal(callbacks, 1); failed.close();
   let attempts = 0;
   const f = fixture({ loginBuffer: () => ++attempts === 1 ? new Response('', { status: 503 }) : success() });
-  const retry = await createWechatQrSession({ fetcher: f.fetcher }); await retry.poll();
+  const retry = await createSession({ fetcher: f.fetcher }); await retry.poll();
   await assert.rejects(retry.getLoginBuffer(), /HTTP 503/); assert.equal(await retry.getLoginBuffer(), buffer);
   assert.equal(f.calls.filter(call => call.url.pathname === '/pc_yyb/pcyyb_oauth').length, 1); retry.close();
 });
@@ -288,11 +296,51 @@ await test('超时可终止忽略AbortSignal的传输，轮询超时保持等待
   try {
     const transport = createWechatHttp({ fetcher: () => new Promise(() => {}) });
     await assert.rejects(transport.request('https://open.weixin.qq.com/', { timeoutMs: 10 }), { name: 'TimeoutError' });
-    const session = await createWechatQrSession({ fetcher: fixture({ poll: () => new Promise(() => {}) }).fetcher, pollTimeoutMs: 10 });
+    const session = await createSession({ fetcher: fixture({ poll: () => new Promise(() => {}) }).fetcher, pollTimeoutMs: 10 });
     assert.equal((await session.poll()).phase, 'waiting'); session.close();
     const signal = AbortSignal.abort(); let called = false;
-    await assert.rejects(createWechatQrSession({ signal, fetcher: () => { called = true; } }), { name: 'AbortError' }); assert.equal(called, false);
+    await assert.rejects(createSession({ signal, fetcher: () => { called = true; } }), { name: 'AbortError' }); assert.equal(called, false);
   } finally { clearTimeout(keepAlive); }
+});
+
+await test('二维码会话使用已登记设备的guid，并在关闭时只释放一次设备订阅', async () => {
+  let closed = 0, ensured = 0, deviceOptions;
+  const device = { guid: fakeGuid, qimei36: fakeQimei,
+    async ensure() { ensured++; }, close() { closed++; } };
+  const f = fixture();
+  const session = await createSession({ fetcher: f.fetcher,
+    createDevice: async options => { deviceOptions = options; return device; } });
+  assert.equal(deviceOptions.signal.aborted, false);
+  assert.equal(typeof deviceOptions.signal.addEventListener, 'function');
+  assert.equal(f.calls[0].url.searchParams.get('state'), fakeGuid);
+  await session.poll();
+  assert.equal(await session.getLoginBuffer(), buffer);
+  assert.equal(ensured, 1); assert.equal(closed, 0);
+  session.close(); assert.equal(closed, 1);
+  session.close(); assert.equal(closed, 1);
+});
+
+await test('设备登记失败或标识无效时不请求微信授权，成功回调前等待重连就绪', async () => {
+  const untouched = fixture();
+  await assert.rejects(createWechatQrSession({ fetcher: untouched.fetcher,
+    createDevice: async () => { throw Error('微信设备连接失败，请稍后重试'); } }), /设备连接失败/);
+  await assert.rejects(createWechatQrSession({ fetcher: untouched.fetcher,
+    createDevice: async () => ({ guid: 'web', qimei36: fakeQimei, ensure: async () => {}, close() {} }) }), /设备标识无效/);
+  assert.equal(untouched.calls.length, 0);
+  const gate = deferred(); let ensured = 0;
+  const device = { guid: fakeGuid, qimei36: fakeQimei,
+    ensure() { ensured++; return gate.promise; }, close() {} };
+  const f = fixture();
+  const session = await createSession({ fetcher: f.fetcher, createDevice: async () => device });
+  try {
+    await session.poll();
+    const pending = session.getLoginBuffer(); await turn();
+    assert.equal(ensured, 1);
+    assert.equal(f.calls.filter(call => call.url.pathname === '/pc_yyb/pcyyb_oauth').length, 0);
+    gate.resolve();
+    assert.equal(await pending, buffer);
+    assert.equal(f.calls.filter(call => call.url.pathname === '/pc_yyb/pcyyb_oauth').length, 1);
+  } finally { session.close(); }
 });
 
 console.log(`微信二维码与授权票据专项 ${passed}/${passed} 通过（假网络，不连接微信或游戏）`);

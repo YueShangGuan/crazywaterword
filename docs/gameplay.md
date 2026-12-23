@@ -284,14 +284,17 @@ PirateSweepRequest          TrialRaidBuySweepRequest
 DrawDailyRewardRequest{index}        领取每日活跃宝箱，无响应类型
 DrawDailyTaskRewardRequest{id}       领取每日任务奖励
 GotAchievementRewardRequest{id}      领取成就奖励，无响应类型
-QuickGotReadEmailRequest{all}        一键处理未读邮件与附件，无专属响应类型
+QuickGotReadEmailRequest{all,emailId[]}  一键处理未读邮件与附件，无专属响应类型
+DeleteEmailRequest{emailId[]}        按明确邮件编号删除，无专属响应类型
 MonthCardDailyRewardRequest          按类型领取普通或高级月卡每日奖励，无响应类型
 SeasonCardGotDailyRequest            领取赛季卡每日奖励，无响应类型
 ```
 
 ### 4.5 采集侧与发放侧的对应关系
 
-邮件入口先按 `EmailBoxResponse.total` 遍历所有分页，处理未读邮件及未领取附件；发送一键领取后再次完整读取邮箱，按精确 `emailId` 核对已读/已领状态。分页不完整时不提交，领取结果未确认时不报告成功，也不在同一轮重发。
+邮件入口先按 `EmailBoxResponse.total` 遍历所有分页，不再使用固定页数截断；处理未读邮件及未领取附件，待领邮件超过单批上限时按本次读取到的明确 `emailId` 分批领取。发送后再次完整读取邮箱，按精确 `emailId` 核对已读/已领状态。分页不完整时不提交，领取结果未确认时不报告成功，也不在同一轮重发。
+
+确认领取或当前没有待领邮件后，才清理旧邮件：只删除 `status` 为已读、附件已领或没有附件、且 `sendTime` 距当前服务器时间满 48 小时的邮件；按明确编号分批发送 `DeleteEmailRequest`，随后重新读取邮箱确认这些编号已不存在。本轮刚领取的邮件留到下一次检查，仍符合条件时再清理。
 
 采集用 `AfkInfoRequest` / `OnWaterRequest` / `DailyTaskInfoRequest` 判断"有没有可领的"，发放用 4.1 到 4.4 的请求执行。判定与执行完全解耦，这正是挂机客户端需要的形状：轮询采集，条件满足才发发放请求。
 
@@ -658,7 +661,7 @@ S5 至 S9 沿用 S4 的 6、12、18、24、30、40、45 单档，S10 使用 S10 
 
 ### 13.4 网页控制台
 
-- 控制台主导航包括总览、挂机配置、建筑一览、挑战、阵容、活动、杂项和账号。登录设置位于账号卡片上。阵容页展示游戏中的各支队伍，可编辑并应用、载入或另存账号预设，也可将推荐阵容填入草稿。杂项下分联盟、仓库、装备与徽章、礼包兑换、日常任务、商店和聊天，默认打开联盟。活动按限时、周期、常驻分类。运行日志显示操作结果和跳过原因，可筛选警告与错误。
+- 控制台主导航包括总览、挂机配置、建筑一览、挑战、阵容、活动、杂项和账号。登录设置位于账号卡片上。阵容页展示游戏中的各支队伍，可编辑并应用、载入或另存账号预设，也可将推荐阵容填入草稿。杂项下分联盟、仓库、装备|徽章|补给、礼包兑换、日常任务、商店和聊天，默认打开联盟。该页内部也分为「装备 / 徽章 / 补给」三个页签；补给页签按 `HeroSupplyShapeCfg.gridPos` 显示 3/4 格固定造型（不可旋转），列出基础属性与额外属性，并按 `DispHeroSupply.pos` 还原每个英雄 6×6 补给盘的摆放与空余格。仓库补给可「摆放」到所选英雄的棋盘（点选造型左上角，越界或重叠不会发送 `PutOnSupplyRequest`），已装备补给可单件「取下」或「全部取下」（`TakeOffSupplyRequest` / `TakeOffAllSupplyRequest`）；写操作需明确确认，受账号队列串行并在发送后回读确认。活动按限时、周期、常驻分类。运行日志显示操作结果和跳过原因，可筛选警告与错误。
 - 账号页支持从电脑微信或抖音添加账号，以及导出账号。开始采集前有勾选和倒计时确认。页头分别提供挂机与托管控制，**暂停挂机** 停止自动循环并保留连接，控制台手动操作继续可用。**暂停托管** 停止任务并断开连接，退出游戏后可点击 **恢复托管** 按已保存的轮数和间隔运行。
 - 手动交居民订单、装备强化、试炼挑战和海盗出征等操作按账号排队，点击后可在主日志查看结果。
 - 挂机页展示模块开关，旁边的“配置”跳到游戏配置对应项目；挂机配置分为基地、世界、英雄、藏品、装备、日常六类。保存只更新当前账号设置，不会启动挂机；已在运行的挂机在后续检查时使用新设置。首杀连续推进、主线自动挑战和联盟互助仍需单独启动。
@@ -678,7 +681,9 @@ S5 至 S9 沿用 S4 的 6、12、18、24、30、40、45 单档，S10 使用 S10 
 以下规则读自 v75/v76 客户端和配置表，均由离线测试覆盖；其中海商王已增加真实账号只读和受保护单步门控验证（2026-11-13 08:35 实测处于 10:00–22:00 窗口外，未发送写请求），完整跨港航程仍需按实际到港结果确认。
 
 - **领取城战在线奖励** 使用 `CounterInfoRequest` 返回的 `DAILY_WORLD_ONLINE_RWD` 核对已领档位和上次领取时间。当天 20:00 后开放，每档从上次领取时计时。上一档在 21:00 前领取，当天仍可在到期后补领下一档。系统回读计数确认到账。旧配置中的「世界在线奖励」会并入此开关。
-- **海商王联盟任务：** `TradeGotTaskRequest` 的字段是 `day`，按天领取，只领活动已进行到的天数。活动时间取自 `SCAllActivity.trade`。
+- **领取在线礼包（v80，2026-12-17）：** 全渠道在线福利，客户端在角色 2 级后开放。配置表 `AliPayOnlineRewardCfg` 的 7 条 `全渠道在线奖励1..7` 依次对应 `time=1/120/180/300/600/1800/7200` 秒，奖励内容取 `FreeRewardCfg` 的同名条目。`ChannelRewardInfoRequest` 返回 `rewardInfo[] {rewardId, received, gotTs}`；客户端按配置顺序数连续已经 `received` 的档位，未领的第一档是下一档，`GotChannelRewardRequest{rewardId}` 领取（没有对应 `*Response`，由重新读取 `rewardInfo` 确认）。v80 的 `gotTs` 是服务器秒级领取时间，下一档从上一档 `gotTs + 当前档 time` 起可领；首档没有服务器锚点时从首次观察开始计时，本工具不写游戏客户端本地计时的 cookie（例如 `ONLINE_STAGE_START_TIME`）。所有档位都是永久领取记录，不走每日重置。协议侧只有领取后的 `received/gotTs`，没有独立的「解锁倒计时」字段。
+- **海商王联盟任务：** `TradeGotTaskRequest` 的字段是 `day`，按天领取，只领活动已进行到的天数。活动时间 v80 起取自 `SCTradeOpen.trade`；旧版取 `SCAllActivity.trade`，两种来源都兼容。
+- **v80 的封禁提示（2026-12-17）：** `Prompt` 新增 `TREASURE_LOOT_BANNED=102`、`CHIP_WAR_BANNED=103`。客户端 `NetworkManager._handleBusinessBlockError` 把 `PromptResponse.args[0]` 解析为封禁到期的服务器绝对秒数，再减当前服务器时间格式化剩余时长；语言资源对应「封禁中，无法攻打万吨货轮，剩余：{0}」和「封禁中，无法攻打中等、高等硅矿，剩余：{0}」。协议没有检测分数、风险标记、封禁状态查询或扫描类字段，客户端只是在发起攻打/抢占被服务端拒绝时显示这条 `PromptResponse`；检测和封禁判定在服务端，不能从协议侧提前查询是否被检测。本工具的原始协议日志会记录这条 `PromptResponse` 及其 `args`，但不会把它当作成功或自动绕过。
 - **海商王情报共享（#31，v76）：** `TradeCityReportRequest` 仅需 `cityId`，没有对应 `TradeCityReportResponse`；客户端在本港 `TradeCityResponse.isReport` 为 false 时共享，通过 `SCTradeCityReport` 更新情报。自动共享默认开启但仍受走商及所属分组开关控制，只处理已经停靠的当前港；发送后回读 `isReport` 为 true 才确认“本港情报已共享”，不能凭联盟 `guildReportNum` 增加认定本人首报。紧缺每天首个贸易时刻更新（当前为北京时间10:00），不是每两小时价格刷新；防重按活动期次、联盟、港口及紧缺周期隔离，未知结果先核对，不盲目重发，记录与买卖待确认状态分开。已有共享跳过，失败不阻塞交易，达到利润上限仍可共享当前港。2026-11-14 真实读取时本港已共享、联盟17港均已有紧缺情报和共享人，因此未发送共享请求，写入成功分支尚未在线验证。
 - **海商王走商（2026-11-12 核对 v76）：** `TradeGuildRadarResponse.radar` 提供可航行港口，未共享紧缺货仍可选港；不能用场景全部城市替代商港列表。客户端 `TradeUtil.openCiytTrade` 只查询当前港，未确认异地 `TradeCity` 可读，因此远端收益统一标为风险折扣估算，到港重读实价。`TradePlayerGoods` 的 `pid/goodsId/num/buyPrice/cityId` 是独立采购批次；禁止在来源港出售。`DispTradeGoods.stock` 为已购量，可购库存是 `TradeGoodsCfg.maxCount-stock`，且联盟共享，发送前须复查。`ActivityTradeCfg` 提供贸易时段、航程、加速时长和报价库存刷新；`TipsDescCfg[海商王]` 说明紧缺每天首个贸易时刻更新，不等于每次价格刷新。亏损不享受利润加成、不增加累计利润；普通清仓按配置的亏损上限出售，隔夜船货在次日开市按实价清舱。
 - **海商王指针与升级：** 加速使用 `TradeSpeedRequest.useNum` 和已有道具 `海商王加速`，回包 `TradeSpeedResponse.moveEndTime` 必须配合同一航程提前的状态及完整库存回读确认；原航程自然到港不能证明未知加速成功。指针默认关闭，开启后默认使用稳定模式。最后一个交易日收盘前一程内，若可用指针足以直接到港，且来得及逐批卖完船上可售货物，就用针到港。`TradeShipCfg.upMoney` 是累计利润解锁门槛，`upCost` 才是钻石费用；船舶升级默认关闭，开启后在贸易时段按已实现的累计利润逐级解锁，并回读船级和钻石余额。升级以本期配置的最高船级为目标，按实际余额支付并独立记账。指南针补购另设每日预算。新策略已完成离线真实协议、HTTP、监控调度回归，并已在真实账号上完成只读状态和窗口外单步门控验证；完整两小时航程的成交结果仍以实际到港回读为准。
@@ -690,6 +695,24 @@ S5 至 S9 沿用 S4 的 6、12、18、24、30、40、45 单档，S10 使用 S10 
 - **红点：** `SCRedPoint` 带 `num` 表示有待处理事项，不带表示已清除。33 跨服排行、41 世界宝藏、42 收到互助、43 新求助、53 海商王任务、64 联盟职级、65 博物馆。
 - **联盟互助：** 每轮只响应一次，下一轮读到库存已扣减后才继续。
 - **世界宝藏：** 需要 `GuildTitleCfg.treasureLoot` 为 1，每日奖励次数读 `TreasureLootParamCfg`，每队消耗 `进攻宝藏消耗汽油`。旧 `schedule.treasureLoot` 派遣入口已停用，自动参与统一由“世界 → 万吨巨轮”的 `treasure.enabled` 及其舰队、跟随、筛选和争夺权限设置控制。
+
+### 13.5.1 双旦活动（2026-12-21）
+
+`SCAllActivity.festivalActivities` 中 `type=双旦活动`、`activityId=20261201` 的期次提供 13 个子活动（`SubActivityType` 依次为 11、6、13、10、12、31、21、20、18、8、19、10、6），其中「每日特惠」「限购礼包」各有 `instanceId=1、2` 两个实例。活动没有全量查询请求，登录/重连快照之外只靠推送更新；`SCActivityActiveScoreUpdate` 更新 `dailyActive.activeScore`。本工具实现以下领取任务（圣诞星愿每日礼包还包含同实例的看广告礼包）：
+
+- `DAILY_ACTIVE 11`：`dailyActive { checkInId[], activeScore, claimedRewardId, checkRuby }`。`ClaimActivityDailyCheckInRewardRequest {activityId, checkId}` 只发当天 `signDay` 对应的 `YuanDanSignCfg.rewardId`（`signDay = 服务器开放日序号`，补签可能扣钻石，绝不发）；`ClaimActivityDailyActiveRewardRequest {activityId}` → `ClaimActivityDailyActiveRewardResponse {claimedId, reward}` 按 `YuanDanActiveRewardCfg` 逐档领取到 `claimedId`。
+- `DAILY_COMBINE_GIFT 6`：`dailyCombGift.boughtGiftId[]`，`ClaimDailyCombGiftRequest {activityId, giftId, instanceId}`；`instanceId` 是 v80 新增字段，必须取对应子活动的实例。免费判定是 `YuanDanDailyDealCfg.price === 0`（配置先按 `instanceId` 再按 `seasonCfgList` 选当前赛季）；付费包不买。该请求没有同名 Response，按通用 `GotRewardResponse` + 回读处理。
+- `KOI_LOTTERY 20`：`QueryKoiDetailRequest` 读 `koiDetail {today, giftBought, history, drawTime}`，`DrawKoiTicketRequest` → `DrawKoiTicketResponse.ticket`。免费条件为 `服务器时间 < drawTime` 且当天 `today.ticket` 里没有 `source=1`（`KOI_TICKET_FREE`）的票；号码在 `ticket.number`。只领免费号码，不买礼包。
+- `MINI_GAME_MERGE_PARTY 31`（圣诞派对，JumpProxy「双旦圣诞派对」）：`MergePartyInfoRequest` 读 `state {cell[], plot[], stash[], collection[], claimedGroup[], progressClaimed, unlockedRegion[]}`。本工具只在 `doubleDanParty` 中领取：`MergePartyClaimPieceRequest {pieceId}`（collection 已解锁且未 claimed、属于 `MergePartyAtlasCfg` 图鉴组）、`MergePartyClaimGroupRequest {groupId}`（该组所有 `MergePartyPieceCfg` 棋子均已 claimed）、`MergePartyClaimProgressRequest {tier}`（`tier` 取 `MergePartyProgressCfg.count`，按 count 升序，已解锁图鉴数达到该档才领）。不调用 `MergePartyMove/Produce/Harvest/Exchange/UsePiece/TakeStash`，也不买体力。MergeParty 没有 `SC*` 推送，写后重读 `MergePartyInfoRequest`。`DualCombine*` 是家园工坊的旧协议族，不是圣诞派对。
+- `DAILY_SELECT_GIFT 10`：`dailySelectGift.boughtTimes` 是 map（`describe.mjs` 抓不到）；「圣诞星愿-每日礼包」用 `instanceId=1` 的 `YuanDanLimitPackCfg` 免费包（`price=0`，如 packId 1000），`ClaimFreeSelectGiftRequest {activityId, giftId}`。同一实例里 `price<0` 且没有 `chargeId` 的同类礼包（如 packId 1006）是看广告档：客户端按 `AdvType.ADV_FESTIVAL_GIFT=3` 走 `WatchAdvRequest {type:3, id:packId}`，等待后 `GotAdvRewardRequest {type:3, id:packId}` → `GotRewardResponse`；`boughtTimes` 同样按 packId 计数。`doubleDanWish` 同时处理免费档和广告档，不新增开关；广告档沿用 `ads.waitSeconds`、免广告权益与每轮一次等待式广告的限速，广告未看完会冷却 5 分钟且不记已领；结果未知写账本防重，服务器以已领拒绝时当天不再申请。`instanceId=2` 是后续「免费盛宴狂欢礼包」，同样协议不同 packId；本任务只处理 instanceId=1。
+
+其余子活动（每日累充、兑换商店、美食盛宴、宾果任务、超值团购、蛋糕抽奖）本次未接入，活动页只显示上述六个可领任务。`YuanDanActivityTaskCfg`/`YuanDanTaskLinkCfg` 是宾果任务；`ActivityTaskInfoRequest` 是别的活动的遗物任务，不是双旦每日活跃。
+
+另有一个独立任务 `doubleDanPlant`（活动页「双旦圣诞袜自动种植」）：开启后在 `DispFestivalActivity.limitTimeItem` 里 `item="2026双旦活动"` 的窗口内，若 `AllItemResponse` 有 `活动26双旦_圣诞种子` 且有空的已建成农田，就按 `FarmlandPlantCfg.id=活动26双旦_圣诞袜` 发送 `FarmPlantRequest {args:[{buildingId, productId:"活动26双旦_圣诞袜"}]}` → `OkResponse`。它不依赖 `farm.enabled`；若 `OnWaterResponse.autoFarming=true`（游戏内自动种植开启）则等待、不改游戏原生开关。播种走 `createActionGuard`/`beginOrderMaterialSpend`/`settleFarmMaterialState` 的现有种子预留、播种后农田回读和未知结果保留逻辑；`OnWaterResponse.building[].farm` 的 `productId/plantTime/ripeTime` 必须看到新作物才结算。是否收割仍由农田自动化的 `farm.harvest` 决定（`world.mjs` 的收获逻辑涵盖所有 `FarmlandPlantCfg` 行）；本任务自身不发送 `FarmHarvestRequest`。`selftest-double-dan.mjs` 覆盖双旦七个任务（含圣诞星愿广告礼包）、单次执行、账本防重、时间窗和圣诞袜播种。
+
+「圣诞狂欢·种袜得礼」来自同一 `limitTimeItem` 窗口：`FarmlandPlantCfg.id=活动26双旦_圣诞袜`，`material=["活动26双旦_圣诞种子",1]`、`time=5400`、`produceNum=1`、`limitType="2026双旦活动"`；收获物 `活动26双旦_圣诞袜` 随机包按 `RandomPackCfg`/`RandomPackLibCfg` lib 380001 给 13 种食材。
+
+双旦活动页另有子开关 `activityAutomation.doubleDanBasketOrders`（「优先完成有采摘篮的订单」），不是单独的 taskKey，受 `activityAutomation.doubleDan` 总开关控制。家园 `homeland.mjs` 读取这两个设置：两者都开启且当前有未到期、`DispDualCombineOrder.activityReward.id="活动26双旦_采摘篮"` 且 `num>0` 的订单时，家园规划只考虑这些订单，并免除这些订单动作的 `reserveStamina` 预留体力下限（其他订单仍受预留限制）；没有这类在期订单时恢复原排序与预留体力规则。`activityAutomationDefaults` 为它补默认 `false`；旧的错误位置字段 `homeland.preferBasketOrders` 在读取/导入时会从存档清理。相关离线回归为 `selftest-homeland-merge.mjs`、`selftest-double-dan.mjs` 与 `selftest-settings-version.mjs`。
 
 ### 13.6 玩法结果如何确认
 
@@ -778,11 +801,12 @@ S5 至 S9 沿用 S4 的 6、12、18、24、30、40、45 单档，S10 使用 S10 
 - 进攻与前往己城共同使用 `MoveFleetsToCityRequest { buildingId: string[], cityId }`。协议无攻守角色字段，服务器按城市归属处理。`CityDefenceRequest { cityId }` 只读取守军列表，不能用作派遣。选择某个 `buildingId` 即可单独派指定远征舰队，沿用该队已保存的英雄编队。
 - `SelectTroopPop._refreshPetrolCost` 对 `isMyCity(cityId)` 不计汽油，敌城才按联盟主城与目标城的距离计算。防守行军费用为0，正常维修仍按报价付费。`_isTroopIdle` 排除已在目标城市的舰队，不重复派同城。
 - 游戏允许平时前往己城；工具自动防守只覆盖服务器城战时段内 `declaration.defenceGuildIdx === ownGuildIdx` 且 `liveCity.guildIdx === ownGuildIdx` 的有效受宣战城市。同一己城受到多个联盟宣战时去重，不自动转攻失守城市。进攻保持本盟宣战与实时敌方归属双重检查。
-- `cityWar.fleetIds` 仍是统一参与名单；新增 `cityWar.defenceFleetIds` 为其子集，名单内为防守，其余为进攻，旧数据补空列表。目标选择、少队排序和城战意向预留分别按职责处理；无对应目标时等待，真实在途/未知任务仍由持久账本锁定。
+- `cityWar.fleetIds` 仍是统一参与名单；`cityWar.defenceFleetIds` 为其子集，名单内为防守，其余为进攻。目标选择、少队排序和城战意向预留优先按职责处理；真实在途/未知任务仍由持久账本锁定。
 - 进攻侧使用 `cityWar.targetMode`、`targetPriority`、`cityRefs`，防守侧使用 `defenceTargetMode`、`defenceTargetPriority`、`defenceCityRefs`。两侧分别选择联盟有效目标或指定城市，并各自设置优先策略。读取旧存储和导入配置时，缺少的防守目标字段复制原共享设置，已有独立设置按原值载入。
 - 选城、排序、舰队意向预留、发送前复核和地图详情按目标职责读取对应配置。指定模式只使用该侧城市名单，场景、宣战或实时归属不匹配时跳过。启用人数优先的一侧在数量未知时等待选城，其有效目标仍参与舰队预留。
+- 原策略没有任何有效目标时触发兜底：`cityWar.fallbackAttackPriority`、`cityWar.fallbackDefencePriority` 只设置兜底选城时的排序（按队数与距离／原顺序），不使用目标来源或指定城市，固定跟随联盟有效目标。舰队先按本职兜底，例如进攻队先看联盟有效进攻目标；本职没有目标时转另一职责，例如进攻队改找防守目标。两边都没有有效目标时才不保留且不派遣，舰队可被硅矿等任务使用。兜底与城战意向预留均以“还有任一有效进攻或防守目标”为准；旧数据缺少两项兜底设置时补默认的按队数与距离选择。
 - 防守采用 `defenceFleetNum + priorityDefFleetNum` 加右侧本盟非 NPC 交战点，进攻采用左侧；防守队列是服务器原始计数，不能据此承诺已剔除所有 NPC。双方均加入本盟已同步在途和本轮计划数量；防守费用为0，因此使用地图实际距离比较远近。
-- 原生委任只有每队开关，跟随联盟集结城市，可进攻也可防守，无法分别固定职责。防守队开战后直接接管，即使当前没有受攻己城也先关闭原生委任并回读确认，再等待有效目标。进攻队继续遵循 `nativeCommissionLimit`。
+- 原生委任只有每队开关，跟随联盟集结城市，可进攻也可防守，无法分别固定职责。防守队开战后直接接管，即使当前没有受攻己城也先关闭原生委任并回读确认，再等待有效目标；没有可防守目标时按兜底策略转攻。进攻队继续遵循 `nativeCommissionLimit`。
 - 无 `MoveFleetsToCityResponse`；发送后读 `MyFleetsResponse`，以目标城行军、交战/排队或外驻状态确认。0汽油仍预留派遣次数与舰队键，未知结果跨重连/换日保留；仅空闲不能视为成功。同一目标在最后读取后仍可能易帜，现有协议没有原子化锁定防守角色的能力。
 - 如果错过了行军回包，工具会向服务器重读本人舰队和汽油库存。发送约 8 秒后，同一轮查询确认舰队空闲、没有行军目标，且库存已同步时，工具释放这次派遣的舰队和汽油预留。当天的派遣尝试仍保留，已确认消费只凭出征证据记账。库存暂时无法同步时，工具仍可按个人城战战报中的舰队、城市、攻守方向和派遣时段补认。
 - 维修门槛沿用配置“攻城战消耗耐久”和用户比例，不将其等同所有战斗实际扣除：配置说明对城防 NPC 与对玩家舰队的消耗不同，未发现单独的防守耐久参数。

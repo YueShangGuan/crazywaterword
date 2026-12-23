@@ -1,11 +1,14 @@
 // 游戏配置编辑器：按账号合并连续输入，校验后自动保存，预览仍使用独立只读接口。
-const configEditor = { owner: null, data: null, draft: null, baseline: null, recoveryBlocked: false, category: 'base', busy: false, loading: false, serial: 0, saveTimer: null, savePromise: null, saving: false, saveError: null, saveRetries: 0, fields: new Map(), widgets: new Map(), groups: new Map(), selectedGroups: {}, errors: {}, playerData: null, playerRequest: null, playerError: '', worldPlayers: {}, playerWidgets: [] };
+const configEditor = { owner: null, data: null, draft: null, baseline: null, usageRecovery: null, recoveryBlocked: false, category: 'base', busy: false, loading: false, serial: 0, saveTimer: null, savePromise: null, saving: false, saveError: null, saveRetries: 0, fields: new Map(), widgets: new Map(), groups: new Map(), selectedGroups: {}, errors: {}, playerData: null, playerRequest: null, playerError: '', worldPlayers: {}, playerWidgets: [] };
 // 排行是独立的只读视图，不参与配置草稿、版本和自动保存。
 const configWeeklyRanking = { owner: null, serial: 0, data: null, error: '', pending: null, at: 0 };
 bindConsoleObject('configuration', configEditor, ['owner', 'data', 'draft', 'baseline', 'category', 'busy', 'loading', 'saving', 'saveError', 'saveRetries', 'selectedGroups', 'errors', 'playerData', 'playerError', 'previewSummary']);
 const configCategories = { base: '基地', world: '世界', heroes: '英雄', antique: '藏品', equipment: '装备', daily: '日常' };
 const activityOwnedSettings = new Set(['weekOrder.enabled', 'schedule.weekOrderSubmit', 'weekOrder.allowDiamonds', 'schedule.weekOrderFinal',
   'schedule.beautyVotes', 'schedule.beautyGift',
+  'schedule.doubleDanSign', 'schedule.doubleDanActive', 'schedule.doubleDanDeal', 'schedule.doubleDanKoi',
+  'schedule.doubleDanParty', 'schedule.doubleDanPartyPass', 'schedule.doubleDanWish', 'schedule.doubleDanPlant',
+  'activityAutomation.doubleDan', 'activityAutomation.doubleDanBasketOrders',
   'heroRaid.enabled', 'heroRaid.challenge', 'heroRaid.retryTimes', 'heroRaid.orders', 'heroRaid.lottery', 'heroRaid.rewards']);
 const baseFamilies = [
   { id: 'construction', title: '建筑', groups: ['building'] },
@@ -175,7 +178,7 @@ const configGroups = [
     configField('alliance.requestMaterials','主动求助物料','multi',{ parent: 'alliance.autoAsk',catalog:'materials',empty:'未选择，按当前缺料请求',when:d=>d.alliance.mutual&&d.alliance.mutualMode==='custom',help:'选定后可在当前不缺料时请求；仍遵守服务器共享的每日求助次数。'}),
     configField('alliance.collectGifts','自动领取联盟福利'),
     configField('alliance.autoTech','自动升级联盟科技'),
-    configField('alliance.techIds','允许升级科技','multi',{ parent: 'alliance.autoTech',catalog:'guildTech',empty:'未选择，按可升级科技顺序检查',when:d=>d.alliance.autoTech}),
+    configField('alliance.techIds','允许升级科技','multi',{ parent: 'alliance.autoTech',catalog:'guildTech',empty:'未选择，按可升级科技顺序检查',when:d=>d.alliance.autoTech,help:'只升级所选科技；选项括号内为赛季和类型，跨赛季后需重新勾选当前赛季的科技。'}),
     configField('alliance.techDailyLimit','每日科技升级上限','number',{ parent: 'alliance.autoTech',when:d=>d.alliance.autoTech}),
   ]},
   {id:'guildFort',title:'联盟 · 工事捐赠',category:'world',fields:[
@@ -210,8 +213,15 @@ const configGroups = [
   {id:'silicon',title:'硅矿',category:'world',fields:[
     configField('silicon.enabled','硅矿自动化总开关','switch',{help:'按真实赛季与功能解锁条件运行。奖励由服务器自动结算；一般每10分钟检查，追击或追杀每2分钟，相关推送提前唤醒。'}),
     configField('silicon.dailyRewardLimit','每日奖励结算次数上限','number',{help:'0 表示不额外限制；同时遵守服务端周期上限。达限停止派遣并在游戏允许撤回时撤回；首次缺少当日基线时按当前周期累计次数保守计数。'}),
+    configField('silicon.seniorOnlyAfter','只蹲最高矿等阈值','number',{unit:'次',help:'按服务器三日奖励周期的已结算采矿次数计。达到后所有舰队只接受已选等级中的最高一档矿位（如已选 中等+高等，只蹲高等），并撤回仍在较低矿等采集的舰队；最高矿等没有位置时待命等位。0 表示不启用。'}),
+    configField('silicon.fallbackEnabled','硅矿兜底','switch',{help:'按服务器本期结束时间、剩余可采次数与当前可参与舰队计算，剩余时间不足以稳妥采满本期上限时，把空闲的已启用舰队优先派往所选的中低级矿，只占空位，不抢占、不追击。'}),
+    configField('silicon.fallbackReserveMinutes','兜底预留时间','number',{unit:'分钟',parent:'silicon.fallbackEnabled',when:d=>d.silicon.fallbackEnabled,help:'兜底计算时从本期剩余时间中先扣除的预留时间，默认 0。例如剩余 60 分钟、预留 30 分钟，实际可用 30 分钟，按 15 分钟一采计算每个舰队最多再采 2 次。'}),
+    configField('silicon.fallbackRetreatLow','未到时间撤回低等矿舰队','switch',{parent:'silicon.fallbackEnabled',when:d=>d.silicon.fallbackEnabled,help:'兜底尚未触发时，撤回正在初等矿采集的已启用舰队；等待兜底期间常规派遣也不再选择初等矿。本期重新计算后兜底已触发时不撤回。'}),
+    configField('silicon.fallbackTiers','兜底硅矿等级','priority',{parent:'silicon.fallbackEnabled',when:d=>d.silicon.fallbackEnabled,options:[['PURPLE','中等硅矿'],['BLUE','初等硅矿']],itemLabel:'硅矿等级',empty:'请选择至少一种兜底硅矿。',help:'按列表从上到下逐队寻找空位：先找中等矿，没有空位再去初等矿。请至少保留一种等级。'}),
     configField('silicon.windows','占矿时段','names',{placeholder:'08:00-12:00\n18:00-23:00',help:'北京时间，每行 HH:mm-HH:mm；允许跨午夜，空表示全天。'}),
     configField('silicon.pursuitMinutes','三日奖励周期重置后追击窗口','number',{unit:'分钟',help:'按服务器三日奖励周期起点计算。只追击黑名单中已在本账号确认击败的对手，不换空矿或新对手；低等矿与只占空位时不追击。'}),
+    configField('silicon.checkJitterPercent','检查间隔随机抖动','number',{unit:'%',help:'0 表示关闭，维持固定间隔。设置后每轮检查按基础间隔（每 10 分钟，追击或追杀每 2 分钟）上下随机偏移；推送仍会即时唤醒。'}),
+    configField('silicon.actionDelaySeconds','操作前随机等待','number',{unit:'秒',help:'0 表示关闭。每项自动派遣、撤回、维修或加速动作前随机等待 0–N 秒；等待后重新读取状态再发送。手动快捷操作不等待。'}),
     ...[0,1,2].flatMap(i=>{
       const key='silicon.fleets.'+i+'.',label='舰队'+(i+1)+' · ',when=d=>d.silicon.fleets[i].enabled;
       return [configField(key+'enabled',label+'启用'),
@@ -375,7 +385,9 @@ const configGroups = [
     configField('homeland.freeStamina', '领取每日免费工坊体力'),
     configField('homeland.freeBox', '领取工坊免费宝箱', 'switch', { help: '只领取价格确认为免费的每日商品，宝箱进入工坊奖励区。' }),
     configField('homeland.useSupplies', '整理并领取资源补给', 'switch', { help: '逐件取出奖励区物品，免费打开体力箱、存钱罐和资源宝箱。体力瓶与家园币棋子优先合并提高收益，最高级直接领取；缺资源或棋盘满时可提前领取低级棋子。奖励区取物保留一个工作格，不购买补给。' }),
-    configField('homeland.submitOrders', '自动完成工坊订单', 'switch', { help: '优先为带网格子备料并合成解锁，再按订单所需等级和数量生产、合成及交单。只有下一步生产或取料缺少空位时，才合并多余副产物或使用仓库中转，空位够用即停止整理。体力按实际余额使用，保留订单成品、低阶用料和必要生产器；没有可执行动作时等待下次检查。' }),
+    configField('homeland.submitOrders', '自动完成工坊订单', 'switch', { help: '优先为带网格子备料并合成解锁，再按订单所需等级和数量生产、合成及交单。只有下一步生产或取料缺少空位时，才合并多余副产物或使用仓库中转，空位够用即停止整理。保留订单成品、低阶用料和必要生产器；没有可执行动作时等待下次检查。' }),
+    configField('homeland.reserveStamina', '预留体力', 'number', { unit: '点', help: '常规订单的工坊体力下限，默认 0 不预留。会消耗体力的订单动作不能把余额花到该值以下；到达后仍可合并不耗体力的材料或交付已备好的订单。限时订单获批后可以动用包括预留部分在内的当前全部体力，获批期间常规订单让位。' }),
+    configField('homeland.limitedOrders', '完成限时订单', 'switch', { help: '发现服务器标记的限时订单后，先按当前棋盘和仓库现有物资、可合法使用的生产器计算最坏产物下完成整单需要的保障体力。只有所有可能产物下的体力都不超过当前余额才开始，并在每次动作前重新证明；体力不足或无法证明时跳过，不花体力试探。生产器冷却、剩余次数和仓库容量计入计划，不把以后领取的体力或尚未开启的补给算作已有资源。限时订单执行期间暂停其他订单、独立解锁和会动棋盘的资源补给，直到完成、到期或解除。' }),
     configField('homeland.unlockFloors', '自动开放楼层'),
     configField('homeland.clean', '自动打扫', 'switch', { help: '按实际家园币余额打扫，保留消耗统计。打扫不计入游戏的累计消费升级条件。' }),
     configField('homeland.tech', '按顺序升级科技', 'switch', { help: '按游戏顺序持续升级，直到满级、余额不足或不满足家园等级条件。' }),
@@ -463,9 +475,13 @@ const configGroups = [
     configField('treasure.maxProgress', '巨轮整体进度阈值', 'number', { unit: '%', help: '货轮达到此占领进度后不再派遣，减少临近结束时白跑。' }),
     configField('treasure.personalProgressLimit', '个人进度上限', 'number', { unit: '%', help: '本人在单艘货轮的实际占领进度达到上限后，不再新派遣或为该货轮备战维修，反复攻占也不例外。0表示禁止新派遣。只读取实际个人进度，查询失败先等待核对；已出发、排队或驻守的舰队不会被强制召回。' }),
     configField('treasure.dailyDispatchLimit', '每日舰队出征上限', 'number', { unit: '次', help: '每次派遣一支舰队计 1 次，重复参与也计数；0 表示不限制工具次数，仍遵守参与模式。北京时间零点换日。' }),
-    configField('treasure.recallSilicon', '货轮刷新前召回硅矿舰队', 'switch', { help: '按服务器货轮刷新时间召回本玩法选中且正在采矿的舰队。首次采集完成后可撤回，提前窗口内暂停这些舰队自动占矿。' }),
+    configField('treasure.recallSilicon', '货轮刷新前召回硅矿舰队', 'switch', { help: '按服务器货轮刷新时间召回下方“召回/派遣舰队”中选中且正在采矿的舰队。首次采集完成后可撤回，提前窗口内暂停这些舰队自动占矿。' }),
+    configField('treasure.recallFleetIds', '召回/派遣舰队', 'multi', { parent: 'treasure.recallSilicon', when: d => d.treasure.recallSilicon, catalog: 'expeditionFleets', empty: '未选择舰队，不召回也不停止派遣', help: '只有勾选的舰队受提前召回和提前停止派遣控制；未勾选的硅矿舰队仍可自动派遣，也不会被提前召回。' }),
     configField('treasure.recallLeadMinutes', '提前召回时间', 'number', { parent: 'treasure.recallSilicon', when: d => d.treasure.recallSilicon, unit: '分钟', help: '默认提前5分钟，可设置1–1440分钟。舰队实际到城时间取决于返航航程。' }),
+    configField('treasure.stopDispatchLeadMinutes', '提前停止派遣时间', 'number', { parent: 'treasure.recallSilicon', when: d => d.treasure.recallSilicon, unit: '分钟', help: '默认提前15分钟，可设置1–1440分钟。到达时间后，所选召回/派遣舰队暂停自动占矿，即使高等矿有空位也不派遣，直到货轮刷新；其他舰队仍可派遣。已派出的舰队仍按提前召回时间处理。' }),
     configField('treasure.checkEverySeconds', '检查间隔', 'number', { unit: '秒', help: '挂机运行时每 5–300 秒检查一次。保存配置不会开始挂机。' }),
+    configField('treasure.checkJitterPercent', '检查间隔随机抖动', 'number', { unit: '%', help: '0 表示关闭，维持固定间隔。设置后每次检查间隔在设定值上下随机偏移，避免总在同一节拍读取；服务器刷新时间等边界仍按到点触发。' }),
+    configField('treasure.actionDelaySeconds', '操作前随机等待', 'number', { unit: '秒', help: '0 表示关闭。每项自动派遣、维修或加速动作前随机等待 0–N 秒；等待后重新读取状态再发送。' }),
   ] },
   { id:'radar',title:'联盟情报',category:'world',fields:[
     configField('radar.runEnabled','联盟情报总开关','switch',{help:'统一暂停情报处理和舰队维修，保留细项选择。未选择任何执行动作时不会操作。'}),
@@ -480,7 +496,7 @@ const configGroups = [
   { id: 'progression', title: '推关与试炼', category: 'world', fields: [
     configField('progression.enabled','推关与试炼总开关'),
     configField('progression.mainline','主线 / 闯关自动挑战','switch',{help:'主线推关与闯关是同一个玩法。随挂机每轮挑战当前关卡一次，胜利后下一轮继续推进。'}),
-    configField('lineups.mainlinePresetId','自动主线挑战阵容','lineup',{parent:'progression.mainline',help:'与挑战页共用此阵容选择，按账号保存。挑战时临时使用所选阵容，每场结束后恢复挑战前的游戏阵容。'}),
+    configField('lineups.mainlinePresetIds','自动主线挑战阵容','lineup',{parent:'progression.mainline',help:'与挑战页共用此阵容选择，可多选；多选时按顺序轮换，同一关连续战败达到次数自动换下一条阵容。按账号保存。挑战时临时使用所选阵容，每场结束后恢复挑战前的游戏阵容。'}),
     configField('progression.trials','试炼自动推关','switch',{help:'每轮依次挑战所选副本的下一关。各副本的阵容按账号保存，与挑战页共用，每场结束后恢复原阵容。达到停止上限只暂停对应副本，其他玩法继续。'}),
     configField('progression.raidIds','自动推关副本','multi',{ parent: 'progression.trials',catalog:'trialRaids',empty:'请选择自动推关副本'}),
     configField('lineups.trialPresets','各副本自动挑战阵容','trialLineups',{parent:'progression.trials',wide:true}),
@@ -505,19 +521,21 @@ const configGroups = [
     configField('schedule.worldOnlineRewards', '领取城战在线奖励', 'switch', { help: '挂机时按每档到期时间领取。上一档在城战结束前领取，当天仍可补领下一档。结果未知时，挂机会重新核对计数再决定是否重试。默认关闭，可独立于城战接续开启。' }),
     configField('cityWar.enabled', '城战接续总开关', 'switch', { help: '防守队从开战起由工具接管，进攻队按原生委任次数接续。可在本页只读预览各队的接续条件。' }),
     configField('cityWar.fleetIds', '城战参与舰队', 'multi', { catalog: 'expeditionFleets', empty: '请选择参与接续的舰队' }),
-    configField('cityWar.defenceFleetIds', '舰队职责与策略', 'cityWarRoles', { parent: 'cityWar.fleetIds', wide: true, help: '为已选舰队分别选择进攻或防守；展开后可设置本队策略、维修加速和派遣加速。策略可跟随全局，也可独立设置目标来源、城市和优先策略。加速需开启城战接续和“基础 → 加速与钻石”中的自动钻石消耗总开关，每队每项上限与全局钻石预算同时生效。切换职责保留本队另一套策略；新加入的舰队默认进攻。进攻只选择本盟已宣战且仍属于敌方的城市，防守只选择被宣战且仍属于本盟的城市；没有对应目标时等待，不自动换职责。使用舰队已保存的英雄编队，不自动换阵。城战开始后，工具先关闭防守队的原生委任，确认后按防守目标派遣。进攻队按下方次数接管。' }),
+    configField('cityWar.defenceFleetIds', '舰队职责与策略', 'cityWarRoles', { parent: 'cityWar.fleetIds', wide: true, help: '为已选舰队分别选择进攻或防守；展开后可设置本队策略、维修加速和派遣加速。策略可跟随全局，也可独立设置目标来源、城市和优先策略。加速需开启城战接续和“基础 → 加速与钻石”中的自动钻石消耗总开关，每队每项上限与全局钻石预算同时生效。切换职责保留本队另一套策略；新加入的舰队默认进攻。进攻只选择本盟已宣战且仍属于敌方的城市，防守只选择被宣战且仍属于本盟的城市；原策略没有有效目标时按“兜底策略”跟随联盟有效目标：先本职，本职没有目标就改接另一职责，两边都没有目标才进入空闲并可被其他任务安排。使用舰队已保存的英雄编队，不自动换阵。城战开始后，工具先关闭防守队的原生委任，确认后按防守目标派遣。进攻队按下方次数接管。' }),
     configField('cityWar.nativeCommissionLimit', '进攻队原生委任次数', 'number', { unit: '次', help: '此项仅对进攻队生效。-1 等待该队用完 VIP 每日额度，0 直接接管，正数表示先用指定次数（最多用完 VIP 额度）。防守队和未解锁原生委任的舰队从开战起直接接管。需要关闭原生委任时，工具会回读确认。' }),
-    configField('cityWar.targetMode', '进攻目标来源', 'choice', { options: [['alliance', '跟随联盟有效进攻目标'], ['selected', '只选择指定城市']], help: '进攻队使用本组目标来源、城市和优先策略。目标须为本盟已宣战且当前属于敌方的城市。如需进攻队从开战起就按这些目标派遣，将进攻队原生委任次数设为 0。' }),
-    configField('cityWar.targetPriority', '进攻目标优先', 'choice', { options: [['fewestAllied', '按队数与距离选择'], ['original', '沿用集结／指定城市顺序']], help: '合计本盟排队、交战、已同步在途和本轮安排的舰队。以队数最少的城为基准，相差 0–9 队时选较近目标，差 10 队及以上时优先队数较少的城。多盟同攻时，攻方队列为空或排队明细与总数吻合即可确认本盟排队数。队数不明时，按队数选城会跳过该城，按集结或指定顺序仍可派舰。发送前重新核对。' }),
-    configField('cityWar.cityRefs', '指定进攻城市', 'multi', { parent: 'cityWar.targetMode', catalog: 'cityTargets', empty: '请选择当前场景的进攻城市', when: d => d.cityWar.targetMode === 'selected', help: '进攻队在本名单内选择有效目标。启用队数与距离优先时按上述规则排序，勾选顺序用于同条件时的次序。场景不匹配、未宣战或城市归属不符合进攻职责时跳过，没有有效目标时等待。' }),
-    configField('cityWar.defenceTargetMode', '防守目标来源', 'choice', { options: [['alliance', '跟随联盟有效防守目标'], ['selected', '只选择指定城市']], help: '防守队使用本组目标来源、城市和优先策略，可与进攻队分别选择自动选城或指定城市。目标须为正在受宣战且当前属于本盟的城市。' }),
-    configField('cityWar.defenceTargetPriority', '防守目标优先', 'choice', { options: [['fewestAllied', '按队数与距离选择'], ['original', '沿用集结／指定城市顺序']], help: '按守方队列、本盟正在交战和已同步在途舰队总数选城，本轮安排也计入。守方队列采用服务器计数，可能包含城防 NPC。以队数最少的城为基准，相差 0–9 队时选较近目标，差 10 队及以上时优先队列较少的城。数量无法确认时跳过。防守己城行军汽油为 0，远近按实际距离比较，发送前重新核对。' }),
-    configField('cityWar.defenceCityRefs', '指定防守城市', 'multi', { parent: 'cityWar.defenceTargetMode', catalog: 'cityTargets', empty: '请选择当前场景的防守城市', when: d => d.cityWar.defenceTargetMode === 'selected', help: '防守队在本名单内选择有效目标。启用队数与距离优先时按上述规则排序，勾选顺序用于同条件时的次序。场景不匹配、未受宣战或城市归属不符合防守职责时跳过，没有有效目标时等待。' }),
+    configField('cityWar.targetMode', '进攻目标来源', 'choice', { options: [['alliance', '跟随联盟有效进攻目标'], ['selected', '只选择指定城市']], help: '进攻队使用本组目标来源、城市和优先策略。目标须为本盟已宣战且当前属于敌方的城市。本组策略没有有效目标时按“兜底策略”跟随联盟有效目标，先本职再另一职责。如需进攻队从开战起就按这些目标派遣，将进攻队原生委任次数设为 0。' }),
+    configField('cityWar.targetPriority', '进攻目标优先', 'choice', { options: [['fewestAllied', '按队数与距离选择'], ['original', '沿用集结／指定城市顺序']], help: '只用于本组原策略。合计本盟排队、交战、已同步在途和本轮安排的舰队。以队数最少的城为基准，相差 0–9 队时选较近目标，差 10 队及以上时优先队数较少的城。多盟同攻时，攻方队列为空或排队明细与总数吻合即可确认本盟排队数。队数不明时，按队数选城会跳过该城，按集结或指定顺序仍可派舰。原策略没有有效目标时改用下方“兜底策略”的进攻优先设置。发送前重新核对。' }),
+    configField('cityWar.cityRefs', '指定进攻城市', 'multi', { parent: 'cityWar.targetMode', catalog: 'cityTargets', empty: '请选择当前场景的进攻城市', when: d => d.cityWar.targetMode === 'selected', help: '进攻队在本名单内选择有效目标。启用队数与距离优先时按上述规则排序，勾选顺序用于同条件时的次序。场景不匹配、未宣战或城市归属不符合进攻职责时跳过；本名单没有有效目标时按兜底策略改选联盟有效进攻目标，再没有就改接防守。' }),
+    configField('cityWar.defenceTargetMode', '防守目标来源', 'choice', { options: [['alliance', '跟随联盟有效防守目标'], ['selected', '只选择指定城市']], help: '防守队使用本组目标来源、城市和优先策略，可与进攻队分别选择自动选城或指定城市。目标须为正在受宣战且当前属于本盟的城市。本组策略没有有效目标时按“兜底策略”跟随联盟有效目标，先本职再另一职责。' }),
+    configField('cityWar.defenceTargetPriority', '防守目标优先', 'choice', { options: [['fewestAllied', '按队数与距离选择'], ['original', '沿用集结／指定城市顺序']], help: '只用于本组原策略。按守方队列、本盟正在交战和已同步在途舰队总数选城，本轮安排也计入。守方队列采用服务器计数，可能包含城防 NPC。以队数最少的城为基准，相差 0–9 队时选较近目标，差 10 队及以上时优先队列较少的城。数量无法确认时跳过。防守己城行军汽油为 0，远近按实际距离比较。原策略没有有效目标时改用下方“兜底策略”的防守优先设置。发送前重新核对。' }),
+    configField('cityWar.defenceCityRefs', '指定防守城市', 'multi', { parent: 'cityWar.defenceTargetMode', catalog: 'cityTargets', empty: '请选择当前场景的防守城市', when: d => d.cityWar.defenceTargetMode === 'selected', help: '防守队在本名单内选择有效目标。启用队数与距离优先时按上述规则排序，勾选顺序用于同条件时的次序。场景不匹配、未受宣战或城市归属不符合防守职责时跳过；本名单没有有效目标时按兜底策略改选联盟有效防守城市，再没有就改接进攻。' }),
     configField('cityWar.autoRepair', '耐久不足时维修', 'switch', { help: '仅正常维修；按服务器返回的完整维修报价核对实际汽油库存，维修完成后再出战。' }),
     configField('cityWar.repairBelowPercent', '低于此耐久比例先维修', 'number', { unit: '%', help: '还须达到游戏配置的城战基础耐久门槛；实际扣除随交战对象变化，不保证每场只扣基础值。已在行军、战斗、维修、驻外或其他任务中的舰队不被抢占。' }),
-    configField('cityWar.recallSilicon', '城战开战前召回硅矿舰队', 'switch', { help: '按服务器城战开战时间召回本玩法选中且正在采矿的舰队。首次采集完成后可撤回，提前窗口内暂停这些舰队自动占矿。' }),
+    configField('cityWar.recallSilicon', '城战开战前召回硅矿舰队', 'switch', { help: '按服务器城战开战时间召回下方“召回/派遣舰队”中选中且正在采矿的舰队。首次采集完成后可撤回，提前窗口内暂停这些舰队自动占矿。' }),
+    configField('cityWar.recallFleetIds', '召回/派遣舰队', 'multi', { parent: 'cityWar.recallSilicon', when: d => d.cityWar.recallSilicon, catalog: 'expeditionFleets', empty: '未选择舰队，不召回也不停止派遣', help: '只有勾选的舰队受提前召回和提前停止派遣控制；未勾选的硅矿舰队仍可自动派遣，也不会被提前召回。' }),
     configField('cityWar.recallLeadMinutes', '提前召回时间', 'number', { parent: 'cityWar.recallSilicon', when: d => d.cityWar.recallSilicon, unit: '分钟', help: '默认提前5分钟，可设置1–1440分钟。舰队实际到城时间取决于返航航程。' }),
-    configField('cityWar.reserveDuringWar', '城战期间为所选舰队保留任务', 'switch', { help: '城战时段存在符合舰队职责的有效目标时，为对应舰队保留任务；没有防守目标时不预留防守队，没有进攻目标时不预留进攻队。已在执行巨轮或其他任务的舰队等待空闲，不主动召回。' }),
+    configField('cityWar.stopDispatchLeadMinutes', '提前停止派遣时间', 'number', { parent: 'cityWar.recallSilicon', when: d => d.cityWar.recallSilicon, unit: '分钟', help: '默认提前15分钟，可设置1–1440分钟。到达时间后，所选召回/派遣舰队暂停自动占矿，即使高等矿有空位也不派遣，直到城战开战；其他舰队仍可派遣。已派出的舰队仍按提前召回时间处理。' }),
+    configField('cityWar.reserveDuringWar', '城战期间为所选舰队保留任务', 'switch', { help: '城战时段只要存在任一有效进攻或防守目标，就为所选舰队保留任务，由兜底策略决定改攻或改守；连防守目标也没有时才释放给硅矿等其他任务。已在执行巨轮或其他任务的舰队等待空闲，不主动召回。' }),
     configField('cityWar.checkEverySeconds', '城战检查间隔', 'number', { unit: '秒' }),
 
     ...[0,1,2].flatMap(i=>{
@@ -584,6 +602,7 @@ const configGroups = [
     configField('activityAutomation.pirates', '战报自动领奖总开关', 'switch', { help: '开启后，挂机按已勾选的战报奖励项目领取。' }),
     configField('schedule.comicDrama','漫剧观看与每日奖励','switch',{help:'默认关闭。已解锁的集数每轮最多处理 10 集，并在每天领取 1 次每日奖励；当天没有新集时重看最后一集以满足领取条件。'}),
     configField('schedule.tournamentDailyGift','擂台赛每日礼包','switch',{help:'默认关闭。只在擂台赛进行阶段按服务器记录每天领取 1 次，不参与投注和布阵。'}),
+    configField('schedule.onlineGiftRewards','领取在线礼包','switch',{help:'默认关闭。领取全渠道在线福利的免费礼包：首档观察到准备就绪后解锁，领取后按服务器记录的领取时间等待下一档配置时长。结果未知时先回读领取记录确认，不重复发送。'}),
     configField('schedule.seasonChest','赛季宝箱用钥匙开启','switch',{help:'默认关闭。每箱消耗服务器指定的 3 把钥匙，每轮最多 5 箱，钥匙不足时等待，不花钻石，也不发起钥匙交换。钥匙在进入新赛季时清零，建议赛季内开启。'}),
   ] },
   { id:'worldBoss',title:'世界Boss',category:'world',fields:[
@@ -611,6 +630,16 @@ const cityWarStrategyFields = cityWarGroup.fields.filter(field => cityWarStrateg
 cityWarGroup.fields = [
   ...cityWarGroup.fields.filter(field => !cityWarStrategyFields.includes(field)),
   ...cityWarStrategyFields.map(field => ({ ...field, parent: undefined, section: '全局策略', startCollapsed: true })),
+  configField('cityWar.fallbackAttackPriority', '进攻目标优先', 'choice', {
+    options: [['fewestAllied', '按队数与距离选择'], ['original', '沿用集结顺序']],
+    section: '兜底策略', startCollapsed: true,
+    help: '本队当前策略没有有效目标、兜底改接进攻时使用：不使用目标来源或指定城市，直接跟随联盟有效进攻目标；联盟没有可进攻目标时再改接防守。按队数与距离选择时合并本盟排队、交战、在途和本轮安排；数量未知时等待。',
+  }),
+  configField('cityWar.fallbackDefencePriority', '防守目标优先', 'choice', {
+    options: [['fewestAllied', '按队数与距离选择'], ['original', '按距离顺序']],
+    section: '兜底策略',
+    help: '本队当前策略没有有效目标、兜底改接防守时使用：不使用目标来源或指定城市，直接跟随联盟有效防守城市；联盟没有可防守目标时再改接进攻。按队数与距离选择时合并守方队列、本盟交战、在途和本轮安排；数量未知时等待。',
+  }),
 ];
 
 function configGet(key) {
@@ -1593,37 +1622,60 @@ function configLineupPicker(spec, id) {
   const controls = [];
   for (const entry of entries) {
     const line = el('div', trialPicker ? 'config-trial-lineup' : fleetPicker ? 'config-fleet-lineup' : 'config-add');
-    const select = el('select', 'config-select'); select.id = id + (entry.raidId ? '-' + entry.raidId : '-select');
-    select.dataset.lineupBinding = entry.raidId ? (fleetPicker ? 'fleet:' : 'trial:') + entry.raidId : 'mainline';
-    select.setAttribute('aria-label', entry.label + (fleetPicker ? '世界Boss出战阵容' : entry.raidId ? '自动挑战阵容' : ''));
-    const empty = el('option', '', fleetPicker ? '当前阵容' : '使用游戏当前阵容'); empty.value = ''; select.append(empty);
+    if (!fleetPicker) {
+      // 主线与副本挑战阵容都用多选组件（与挑战页共用）；世界Boss舰队仍逐队单选。
+      const isMainline = entry.raidId === null;
+      const binding = isMainline ? 'mainline' : 'trial:' + entry.raidId;
+      const picker = createLineupPicker(current, {
+        key: binding, recommend: isMainline,
+        name: isMainline ? '主线挑战阵容' : entry.label + '挑战阵容',
+        readIds: () => isMainline ? (configGet(spec.key) ?? [])
+          : (configGet(spec.key) ?? []).find(item => item.raidId === entry.raidId)?.presetIds ?? [],
+        readPresets: () => configGet('lineups.presets') ?? [],
+        writeIds: ids => {
+          if (isMainline) { configSet(spec.key, ids); root.refresh(); return; }
+          const bindings = (configGet(spec.key) ?? []).filter(item => item.raidId !== entry.raidId);
+          if (ids.length) bindings.push({ raidId: entry.raidId, presetIds: ids });
+          configSet(spec.key, bindings);
+          root.refresh();
+        },
+      });
+      picker.id = id + (entry.raidId ? '-' + entry.raidId : '') + '-picker';
+      picker.dataset.lineupBinding = binding;
+      const view = configButton('查看', () => {
+        const ids = picker.lineupIds() || [];
+        if (ids.length === 1 && ids[0] === 'recommend') void openStageRecommendViewer(current);
+        else if (ids.length === 1) void openSavedLineupViewer(current, ids[0]);
+        else if (ids.length > 1) void openSavedLineupSetViewer(current, ids);
+      });
+      view.dataset.lineupView = binding;
+      view.setAttribute('aria-label', '查看' + entry.label + '阵容');
+      line.append(picker, view);
+      root.append(line);
+      controls.push({ ...entry, picker, view, line });
+      continue;
+    }
+    const select = el('select', 'config-select'); select.id = id + '-' + entry.raidId + '-select';
+    select.dataset.lineupBinding = 'fleet:' + entry.raidId;
+    select.setAttribute('aria-label', entry.label + '世界Boss出战阵容');
+    const empty = el('option', '', '当前阵容'); empty.value = ''; select.append(empty);
     for (const preset of presets) {
       const option = el('option', '', preset.name); option.value = preset.id; select.append(option);
     }
     select.onchange = () => {
-      if (entry.raidId === null) configSet(spec.key, select.value);
-      else {
-        const bindings = configGet(spec.key).filter(binding => binding[bindingField] !== entry.raidId);
-        if (select.value) bindings.push({ [bindingField]: entry.raidId, presetId: select.value });
-        configSet(spec.key, bindings);
-      }
+      const bindings = configGet(spec.key).filter(item => item.buildingId !== entry.raidId);
+      if (select.value) bindings.push({ buildingId: entry.raidId, presetId: select.value });
+      configSet(spec.key, bindings);
       root.refresh();
     };
-    if (entry.raidId) {
-      const label = el('label', 'config-label', entry.label); label.htmlFor = select.id;
-      line.append(label);
-    }
     line.append(select);
-    let view;
-    if (!trialPicker) {
-      view = configButton('查看', () => {
-        if (select.value) void openSavedLineupViewer(current, select.value);
-        else if (fleetPicker) void openLineupViewer(current, { buildingId: entry.raidId, fleetName: entry.label });
-      });
-      view.dataset.lineupView = select.dataset.lineupBinding;
-      view.setAttribute('aria-label', '查看' + entry.label + (entry.raidId ? '阵容' : ''));
-      line.append(view);
-    }
+    const view = configButton('查看', () => {
+      if (select.value) void openSavedLineupViewer(current, select.value);
+      else void openLineupViewer(current, { buildingId: entry.raidId, fleetName: entry.label });
+    });
+    view.dataset.lineupView = select.dataset.lineupBinding;
+    view.setAttribute('aria-label', '查看' + entry.label + '阵容');
+    line.append(view);
     root.append(line);
     controls.push({ ...entry, select, view, line });
   }
@@ -1631,10 +1683,16 @@ function configLineupPicker(spec, id) {
   if (fleetPicker || !entries.length) root.append(hint);
   root.refresh = () => {
     let visible = 0;
-    for (const { raidId, select, view, line } of controls) {
-      select.value = raidId === null ? configGet(spec.key) : configGet(spec.key).find(binding => binding[bindingField] === raidId)?.presetId ?? '';
-      if (view) view.disabled = !fleetPicker && !select.value;
-      if (fleetPicker) { line.hidden = !configGet('worldBoss.fleetIds').includes(raidId); if (!line.hidden) visible++; }
+    for (const control of controls) {
+      if (control.picker) {
+        control.picker.refreshPick?.();
+        control.view.disabled = !(control.picker.lineupIds() || []).length;
+        continue;
+      }
+      const { raidId, select, view, line } = control;
+      select.value = configGet(spec.key).find(item => item.buildingId === raidId)?.presetId ?? '';
+      if (view) view.disabled = !select.value;
+      line.hidden = !configGet('worldBoss.fleetIds').includes(raidId); if (!line.hidden) visible++;
     }
     if (fleetPicker) hint.hidden = visible > 0;
   };
@@ -1642,7 +1700,93 @@ function configLineupPicker(spec, id) {
   return root;
 }
 
+const usageRecoveryPhaseLabels = { reserved: '预留，尚未发送', dispatching: '已进入发送，结果未知', legacy: '旧记录，结果未知' };
+const usageRecoveryActionLabels = { archive: '已归档未知记录并解除旧操作锁', 'not-executed': '已按人工确认未执行释放', 'cancel-unsent': '已取消未发送预留' };
+function usageRecoveryCounters(counters) {
+  return Object.entries(counters ?? {}).filter(([, amount]) => Number(amount) > 0).map(([name, amount]) => name + ' ×' + amount).join('、');
+}
+function configRenderUsageRecovery() {
+  const root = $('config-usage-recovery');
+  if (!root) return;
+  const recovery = configEditor.usageRecovery;
+  const items = Array.isArray(recovery?.items) ? recovery.items : [];
+  const running = configEditor.runtime?.running === true || configEditor.runtime?.stopping === true;
+  if (!items.length && !recovery?.error) {
+    if (!root.hidden) { root.hidden = true; root.renderKey = null; clear(root); }
+    return;
+  }
+  const key = JSON.stringify([configEditor.owner, items, recovery?.error ?? '', running]);
+  if (root.renderKey === key) return;
+  root.renderKey = key;
+  root.hidden = false;
+  clear(root);
+  const head = el('div', 'config-preview-head');
+  head.append(el('h3', '', '待确认的账本记录（' + items.length + '）'));
+  root.append(head);
+  if (recovery?.error) root.append(el('p', 'bad', '读取待确认记录失败：' + recovery.error));
+  if (!items.length) return;
+  root.append(el('p', 'config-help', '这些记录尚未得到服务器确认。人工登录前已发出的请求可能没有回执，请先核对游戏内结果。归档不会把未知结果当成成功，也不会自动重发原请求；「确认未执行」会退还占用额度并允许重新规划，只有核对后确实没有发生才能选择。'));
+  if (running) root.append(el('p', 'bad', '挂机正在运行。请先暂停挂机并等待当前操作结束，再处理记录。'));
+  for (const item of items) {
+    const card = el('div', 'config-recovery-item');
+    const title = el('div', 'runtime-summary');
+    title.append(el('strong', '', item.label || '未命名操作'));
+    title.append(el('span', 'config-help', usageRecoveryPhaseLabels[item.phase] ?? item.phase));
+    card.append(title);
+    const facts = [];
+    if (item.at) facts.push(new Date(item.at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) + ' 预留');
+    const counters = usageRecoveryCounters(item.counters);
+    if (counters) facts.push('占用：' + counters);
+    facts.push('记录 ' + String(item.id).slice(0, 8));
+    card.append(el('p', 'config-help', facts.join(' · ')));
+    const actions = el('div', 'config-actions');
+    const add = (label, action) => {
+      const button = el('button', 'config-small-button', label);
+      button.type = 'button'; button.disabled = running;
+      button.onclick = () => configResolveUsageRecovery(item, action);
+      actions.append(button);
+    };
+    if (item.phase === 'reserved') add('取消未发送预留', 'cancel-unsent');
+    else {
+      add('归档并解除旧锁', 'archive');
+      add('确认未执行并释放', 'not-executed');
+    }
+    card.append(actions);
+    root.append(card);
+  }
+}
+function configResolveUsageRecovery(item, action) {
+  const labels = { archive: '归档并解除旧锁', 'not-executed': '确认未执行并释放', 'cancel-unsent': '取消未发送预留' };
+  const run = async () => {
+    if (configEditor.recoveryBusy) return;
+    configEditor.recoveryBusy = true;
+    const root = $('config-usage-recovery');
+    for (const button of root?.querySelectorAll('button') ?? []) button.disabled = true;
+    try {
+      const payload = { confirm: true, id: item.id, token: item.token, action, reason: '控制台人工核对' };
+      const result = await call('/api/usage/recovery/resolve', { method: 'POST', body: JSON.stringify(payload) });
+      if (configEditor.owner !== current) return;
+      configEditor.usageRecovery = result.recovery;
+      configMessage(usageRecoveryActionLabels[action] + '：' + result.result.label);
+    } finally {
+      configEditor.recoveryBusy = false;
+      if (root) root.renderKey = null;
+      if (configEditor.owner === current) configRenderUsageRecovery();
+    }
+  };
+  const body = [el('p', '', '记录：' + (item.label || '未命名操作'))];
+  if (action === 'archive') {
+    body.push(el('p', 'dim', '归档会解除旧操作锁，但记录仍保留为未知结果，不会计作成功，也不会自动重发同一防重目标。请确认游戏内当前目标已不需要这次操作。'));
+  } else if (action === 'not-executed') {
+    body.push(el('p', 'bad', '只有已核对游戏内结果、确认操作确实没有发生才能继续。这会退还占用额度并允许以后重新规划；若操作实际已执行，可能造成重复消费。'));
+  } else {
+    body.push(el('p', 'dim', '该记录处于预留但从未进入发送的阶段，取消只释放未发送的额度和防重锁。'));
+  }
+  openConfirm(labels[action], body, run, labels[action]);
+}
+
 function configRenderUsage() {
+  configRenderUsageRecovery();
   const group = configEditor.groups.get(configEditor.selectedGroups[configEditor.category]);
   const root = $('config-usage'), runtime = configEditor.runtime;
   if (group?.id === 'progression') {
@@ -1858,7 +2002,8 @@ async function configLoad(force = false) {
   if (!Object.keys(configEditor.errors).length) configMessage('');
   configUpdateState();
   try {
-    const [data,runtime]=await Promise.all([call('/api/settings?fleets=1'),call(configLoopPath()).catch(()=>null)]);
+    const [data,runtime,usageRecovery]=await Promise.all([call('/api/settings?fleets=1'),call(configLoopPath()).catch(()=>null),
+      call('/api/usage/recovery').catch(error=>({items:[],total:0,error:error.message}))]);
     if (configPageStale() || account !== current || version !== configEditor.serial) return;
     const recoveryChanged = data.recovery?.required && (data.recoveryToken !== configEditor.data?.recoveryToken || JSON.stringify(data.recovery) !== JSON.stringify(configEditor.data?.recovery));
     if((!force || JSON.stringify(configEditor.draft)!==original)&&configEditor.owner===account&&configEditor.draft&&!(recoveryChanged&&!configIsDirty()&&!configEditor.recoveryBlocked)&&
@@ -1866,7 +2011,7 @@ async function configLoad(force = false) {
       if (recoveryChanged) {
         configEditor.recoveryBlocked = true; configCancelSaveTimer();
       }
-      configEditor.runtime=runtime;configEditor.data={...configEditor.data,usage:data.usage,pendingUsage:data.pendingUsage};
+      configEditor.runtime=runtime;configEditor.usageRecovery=usageRecovery;configEditor.data={...configEditor.data,usage:data.usage,pendingUsage:data.pendingUsage};
       const displayChanged=JSON.stringify(data.rules)!==JSON.stringify(configEditor.data.rules)||JSON.stringify(data.tasks)!==JSON.stringify(configEditor.data.tasks);
       configEditor.data={...configEditor.data,rules:data.rules,tasks:data.tasks,compatibility:data.compatibility,playerNames:data.playerNames,
         recovery:configEditor.recoveryBlocked ? data.recovery ?? configEditor.data.recovery : data.recovery,recoveryToken:data.recoveryToken};
@@ -1876,7 +2021,7 @@ async function configLoad(force = false) {
       if(displayChanged){configEditor.previewSummary=null;configRender();}else {configRenderUsage();configUpdateVisibility();}
       return data;
     }
-    configEditor.runtime=runtime;configEditor.previewSummary=null;
+    configEditor.runtime=runtime;configEditor.usageRecovery=usageRecovery;configEditor.previewSummary=null;
     if(force||configEditor.owner!==account){configCollapsed.clear();configDisclosureSeen.clear();configCollapsedSections.clear();}
     configEditor.owner = account; configEditor.data = data; configEditor.draft = structuredClone(data.settings); configEditor.baseline = structuredClone(data.settings); configEditor.errors = {}; configEditor.recoveryBlocked = data.recovery?.reason === 'unavailable'; configEditor.recoveryNotice = null;
     configCancelSaveTimer(); configEditor.saveError = null; configEditor.saveRetries = 0;
@@ -1913,10 +2058,12 @@ function configAccountChanged() {
   configWeeklyRankingReset();
   configCancelSaveTimer(); configEditor.savePromise = null; configEditor.saving = false; configEditor.saveError = null; configEditor.saveRetries = 0; configEditor.busy = false;
   configEditor.serial++; configEditor.owner = null; configEditor.data = null; configEditor.draft = null; configEditor.baseline = null; configEditor.loading = false; configEditor.errors = {}; configEditor.recoveryBlocked = false; configEditor.recoveryNotice = null; configEditor.recoverySync = null;
-  configEditor.runtime=null;configEditor.previewSummary=null;
+  configEditor.runtime=null;configEditor.usageRecovery=null;configEditor.previewSummary=null;
   configEditor.playerData = null; configEditor.playerRequest = null; configEditor.playerError = ''; configEditor.worldPlayers = {}; configEditor.playerWidgets = [];
   configCollapsed.clear();configDisclosureSeen.clear();configCollapsedSections.clear();
-  clear($('config-fields')).append(el('p', 'config-empty', '正在切换账号配置…')); clear($('config-preview-result')); clear($('config-preview-summary')); clear($('config-usage')).renderKey = null; configBusy(false); configUpdateState();
+  clear($('config-fields')).append(el('p', 'config-empty', '正在切换账号配置…')); clear($('config-preview-result')); clear($('config-preview-summary')); clear($('config-usage')).renderKey = null;
+  const recoveryRoot = $('config-usage-recovery'); if (recoveryRoot) { clear(recoveryRoot); recoveryRoot.renderKey = null; recoveryRoot.hidden = true; }
+  configBusy(false); configUpdateState();
   if (configVisible()) void configLoad(true);
 }
 
@@ -2276,7 +2423,7 @@ function configCityWarRoles(spec, id) {
     const prefix = 'cityWar.fleetStrategies.' + buildingId + '.';
     const mode = configField(prefix + 'strategyMode', '策略配置', 'choice', {
       category: spec.category, groupId: spec.groupId, options: [['global', '跟随全局'], ['custom', '独立配置']],
-      help: '跟随全局时使用页面下方的全局攻守策略。切换到独立配置可单独设置本队；切回全局会保留本队的独立设置。',
+      help: '跟随全局时使用页面下方的全局攻守策略。切换到独立配置可单独设置本队；切回全局会保留本队的独立设置。原策略没有有效目标时，本队按页面下方的兜底策略改选联盟有效目标。',
     });
     entry.keys.push(mode.key);
     const fields = cityWarStrategyFields.map(template => {
@@ -2948,8 +3095,8 @@ async function configPreview() {
         (state.nativeCommissionLimit === -1 ? '按 VIP 规则' : state.nativeCommissionLimit === 0 ? '关闭原生委任' : (state.nativeCommissionLimit ?? '?') + ' 次') +
         '；汽油 ' + (state.fuel ?? '未确认') + '。' +
         (state.startTime && state.endTime ? '服务器城战时段：' + new Date(state.startTime * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) + ' 至 ' + new Date(state.endTime * 1000).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '尚未取得有效城战时段。')));
-      if (state.fleets?.length) root.append(table(['舰队 / 职责', '实际状态', '今日原生委任', '接续条件'], state.fleets.map(f => [f.name + ' · ' + (f.role === 'defence' ? '防守' : '进攻'), f.state, (f.used ?? '?') + ' / ' + (f.limit ?? '?'), f.reason || '满足舰队条件'])));
-      root.append(el('p', 'config-help', '防守队从开战起接管，即使还有原生委任次数，也会在确认关闭委任后按防守目标派遣。进攻队按设置的次数接续。守方队列采用服务器计数，可能包含城防 NPC。'));
+      if (state.fleets?.length) root.append(table(['舰队 / 职责', '实际状态', '今日原生委任', '接续条件'], state.fleets.map(f => [f.name + ' · ' + (f.role === 'defence' ? '防守' : '进攻') + (f.fallbackRole ? ' → 兜底' + (f.fallbackRole === 'defence' ? '防守' : '进攻') : ''), f.state, (f.used ?? '?') + ' / ' + (f.limit ?? '?'), f.reason || '满足舰队条件'])));
+      root.append(el('p', 'config-help', '防守队从开战起接管，即使还有原生委任次数，也会在确认关闭委任后按防守目标派遣。进攻队按设置的次数接续。守方队列采用服务器计数，可能包含城防 NPC。当前策略没有有效目标时，兜底策略会跟随联盟有效目标，本职没有目标就改接另一职责。'));
       if (state.targets?.length) root.append(table(['城战目标 / 方向', '攻/守队列及交战 + 本盟在途', '单队行军汽油', '目标标记'], state.targets.map(t => {
         const total = t.alliedCount == null || t.transitCount == null ? null : t.alliedCount + t.transitCount;
         return [t.name + ' · ' + (t.role === 'defence' ? '防守' : '进攻'), t.alliedCount == null ? (t.countReason || '未确认')

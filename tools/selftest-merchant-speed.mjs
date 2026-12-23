@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createUsageLedger } from '../src/automation-settings.mjs';
 import { loadProtocol } from '../src/proto.mjs';
 import { merchantSpeedMatches, planMerchantSpeed, readMerchantDockBudget, runMerchantSpeed } from '../src/merchant-speed.mjs';
+import { recordMerchantStockout } from '../src/merchant-stockout.mjs';
 import {
   beginOrderMaterialSpend, cancelOrderMaterialSpend, pendingOrderMaterialSpends, refreshOrderMaterialSpends
 } from '../src/order-reservations.mjs';
@@ -93,6 +94,26 @@ try {
     f.stock.set(pointer, 4);
     f.state.player.profit = 50000000;
     assert.equal(plan().kind, 'none');
+  });
+  await test('到港售罄冷却期间停针，刷新到期后恢复原加速策略', async () => {
+    const f = fixture();
+    Object.assign(f.settings.merchant, { speedUpMode: 'full', keepPointers: 0, closeBeforeRest: false });
+    assert.equal(f.plan().kind, 'speed');
+    const cooling = f.plan({ stockoutUntil: f.now + 60 });
+    assert.equal(cooling.kind, 'none');
+    assert.match(cooling.reason, /到港售罄.*停针冷却/);
+    assert.equal(f.plan({ stockoutUntil: f.now }).kind, 'speed', '冷却在刷新时刻结束');
+
+    recordMerchantStockout(f.ledger, f.event, { cityId: 10, refreshAt: f.now - 4500,
+      until: f.now + 3600, observedAt: f.now, goodsIds: [1001] });
+    await f.run();
+    assert.equal(f.sent().length, 0, '账本中的冷却记录阻止下一程加速');
+    assert.equal(f.stock.get(pointer), 4);
+    const [key, record] = Object.entries(f.ledger.keyRecords()).find(([, row]) => row.details?.scope?.startsWith('merchant-stockout:'));
+    f.ledger.resolveKey(key, true, { ...record.details, until: f.now });
+    await f.run();
+    assert.equal(f.sent().length, 1, '下一次刷新到期后重新按原策略加速');
+    assert.equal(f.stock.get(pointer), 1);
   });
   await test('每日收市独立模式实际执行并记账，读取拖到成交窗口不足时撤销', async () => {
     for (const delay of [false, true]) {

@@ -43,6 +43,17 @@ function targetPreferences(preferences, role, fleetId) {
   };
 }
 
+// 兜底只看联盟有效目标，不再限制目标来源或指定城市，只有优先策略可配。
+function fallbackPreferences(preferences, role) {
+  return {
+    targetMode: 'alliance',
+    targetPriority: role === 'defence'
+      ? preferences?.fallbackDefencePriority ?? 'fewestAllied'
+      : preferences?.fallbackAttackPriority ?? 'fewestAllied',
+    cityRefs: [],
+  };
+}
+
 export function cityWarTargetSelected(preferences, target, fleetId) {
   // 地图单城预览取参与舰队的并集；逐队派遣与预留必须传入实际舰队编号。
   if (fleetId === undefined) return (preferences.fleetIds ?? []).some(id => cityWarTargetSelected(preferences, target, id));
@@ -246,7 +257,10 @@ function fleetGate(fleet, snapshot, native) {
 export function cityWarReservedFleets(snapshot, settings, now = snapshot?.now) {
   const p = settings?.cityWar;
   if (!p?.enabled || !p.reserveDuringWar || snapshot?.reason || !(snapshot?.startTime <= now && now < snapshot.endTime)) return [];
-  return p.fleetIds.filter(id => (snapshot.targets ?? []).some(target => cityWarTargetSelected(p, target, id)));
+  // 兜底下所有参与舰队都可能改接任一职责；只要城战还有任意有效目标就继续留队，
+  // 进攻和防守目标都没有时才释放给硅矿等其他任务。
+  if (!(snapshot.targets ?? []).length) return [];
+  return [...p.fleetIds];
 }
 
 function reservationReasons(plan, ids) {
@@ -306,7 +320,7 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
   plan.notes.push(...snapshot.notes);
   if (!p.enabled || snapshot.reason) return plan;
   if (!snapshot.inWindow) { plan.notes.push('当前不在服务器城战时段'); return plan; }
-  // 有对应宣战目标就保留所选攻守舰队；目标人数未知只阻止选城，不能让出舰队。
+  // 有任一有效进攻或防守目标就保留所选舰队（兜底可改接另一职责）；目标人数未知只阻止选城，不能让出舰队。
   plan.reservedFleetIds.push(...cityWarReservedFleets(snapshot, settings));
   plan.reservedFleetIds = [...new Set(plan.reservedFleetIds)];
   for (const id of p.fleetIds) {
@@ -318,14 +332,27 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
   const fleetChoices = new Map();
   for (const view of plan.fleets) {
     const preferences = targetPreferences(p, view.role, view.buildingId);
-    const selected = snapshot.targets.filter(target => cityWarTargetSelected(p, target, view.buildingId));
-    const fewest = preferences.targetPriority === 'fewestAllied';
+    let selected = snapshot.targets.filter(target => cityWarTargetSelected(p, target, view.buildingId));
+    let choicePreferences = preferences, choiceRole = view.role, fallback = false;
+    if (!selected.length) {
+      // 舰队当前策略没有有效目标：按兜底策略跟随联盟有效目标，先本队职责，再另一职责。
+      for (const role of [view.role, view.role === 'defence' ? 'attack' : 'defence']) {
+        const available = snapshot.targets.filter(target => targetRole(target) === role);
+        if (!available.length) continue;
+        selected = available; choicePreferences = fallbackPreferences(p, role); choiceRole = role; fallback = true;
+        break;
+      }
+    }
+    view.fallbackRole = fallback ? choiceRole : null;
+    if (fallback) plan.notes.push(view.name + '：原策略没有有效目标，兜底改为' + roleName(choiceRole) + '（跟随联盟有效目标）');
+    const fewest = choicePreferences.targetPriority === 'fewestAllied';
     for (const target of selected) {
       if (fewest && targetTotal(target) === null) plan.notes.push(view.name + ' · ' + target.name + '：' + (target.countReason || (target.transitCount == null ? target.transitReason : '') || '对应攻守队列、交战或在途数量未确认') + '，本次不按人数选择此点');
     }
     const candidates = selected.filter(target => !fewest || targetTotal(target) !== null);
-    fleetChoices.set(view.buildingId, { preferences, candidates });
+    fleetChoices.set(view.buildingId, { preferences: choicePreferences, candidates, role: choiceRole, fallback });
     if (!candidates.length) view.reason ||= selected.length ? '等待确认目标城市的本盟队数' :
+      fallback ? '原策略没有有效目标，当前也没有可用的进攻或防守目标' :
       '没有符合选择的' + (view.role === 'defence' ? '本盟受宣战防守城市' : '本盟进攻宣战目标');
   }
   // 本轮已安排的舰队计入总数，但不再重复计算已同步在途舰队；在途数量已在读取时汇总。
@@ -371,7 +398,7 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
     if (!reason && keys['treasureRepair:' + snapshot.worldId + ':' + fleetNo(id)]?.confirmed === false) reason = '巨轮维修结果待确认，暂不接续出战或维修';
     if (!reason) reason = fleetRecordReason(keys,id);
     if (reason) { wait(reason); continue; }
-    const { candidates: choices, preferences } = fleetChoices.get(id);
+    const { candidates: choices, preferences, role: dispatchRole, fallback } = fleetChoices.get(id);
     choices.sort((a, b) => order(a, b, choices, preferences));
     const target = choices.find(row => row.id !== fleet.cityId);
     if (!target) { wait('已在所选目标城市'); continue; }
@@ -392,9 +419,9 @@ export function planCityWar(snapshot, settings, { keys = {}, pendingPetrol = 0 }
       kind = 'cityRepair'; request = 'RepairFleetRequest'; body = { buildingId: id };
     } else { cost = target.petrol; kind = 'cityDispatch'; request = 'MoveFleetsToCityRequest'; body = { buildingId: [id], cityId: target.id }; }
     if (cost > 0 && fuel < cost) { wait(`${needsRepair ? '维修' : '出征'}汽油不足，需要 ${cost}，可用 ${fuel}`); continue; }
-    plan.actions.push({ kind, request, body, buildingId: id, cityId: target.id, role: view.role, cost,
+    plan.actions.push({ kind, request, body, buildingId: id, cityId: target.id, role: dispatchRole, fallback, cost,
       uniqueKey: keyOf(snapshot.worldId, id), beforeDurability: fleet.durability,
-      label: view.name + (kind === 'cityRepair' ? '维修后继续' + roleName(view.role) : '接续' + roleName(view.role) + target.name), costs: cost ? [{ id: '汽油', num: cost }] : [] });
+      label: view.name + (kind === 'cityRepair' ? '维修后继续' : '接续') + (fallback ? '（兜底）' : '') + roleName(dispatchRole) + target.name, costs: cost ? [{ id: '汽油', num: cost }] : [] });
     fuel -= cost;
     if (kind === 'cityDispatch') assigned.set(target.id, assigned.get(target.id) + 1);
   }

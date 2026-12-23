@@ -17,8 +17,10 @@ export const EXTENDED_DEFAULTS = {
     disabledMaterials: [], mode: 'redFirst', produceMissing: false, allowDiamonds: false, diamondDailyLimit: 0,
     redStartEnabled: false, redStartTime: '20:00' },
   guildFort: { enabled: false, materials: [], blockedMaterials: [], reserve: 0, dailyLimit: 0 },
-  silicon: { enabled: false, dailyRewardLimit: 0, windows: [],
-    pursuitMinutes: 10, fleets: [1, 2, 3].map(id => siliconFleetDefaults(id + '远征船')) },
+  silicon: { enabled: false, dailyRewardLimit: 0, seniorOnlyAfter: 0, fallbackEnabled: false,
+    fallbackReserveMinutes: 0, fallbackRetreatLow: false, fallbackTiers: ['PURPLE', 'BLUE'], windows: [],
+    pursuitMinutes: 10, checkJitterPercent: 0, actionDelaySeconds: 0,
+    fleets: [1, 2, 3].map(id => siliconFleetDefaults(id + '远征船')) },
   heroRaid: { enabled: false, challenge: false, retryTimes: 10, orders: false, lottery: false, rewards: false },
 };
 const int = (max = 1000000000, min = 0) => ({ kind: 'number', min, max });
@@ -37,8 +39,9 @@ export const EXTENDED_CONSTRAINTS = {
   'guildShip.mode': choice('redFirst', 'mediumLarge', 'full', 'small', 'mediumSmall'),
   'guildShip.redStartTime': { kind: 'time' },
   'guildFort.materials': list(), 'guildFort.blockedMaterials': list(), 'guildFort.reserve': int(), 'guildFort.dailyLimit': int(),
-  'silicon.dailyRewardLimit': int(10000), 'silicon.windows': list(10),
-  'silicon.pursuitMinutes': int(15),
+  'silicon.dailyRewardLimit': int(10000), 'silicon.seniorOnlyAfter': int(10000), 'silicon.windows': list(10),
+  'silicon.fallbackReserveMinutes': int(10080), 'silicon.fallbackTiers': { ...list(2), values: ['PURPLE', 'BLUE'] },
+  'silicon.pursuitMinutes': int(15), 'silicon.checkJitterPercent': int(50), 'silicon.actionDelaySeconds': int(10),
   'silicon.fleets': { kind: 'siliconFleets' },
 };
 export const SILICON_FLEET_NUMBERS = { maxPowerRatio: int(1000, 1), failureLimit: int(100, 1),

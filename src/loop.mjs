@@ -1,12 +1,13 @@
 import {checkFleetSettlement} from './fleet-settlement.mjs';
 import { summarizeUpgradeChecks } from './building-upgrade-log.mjs';
 import { militaryRewards, riverActivity, edictPassActivity, compassActivity, beautyActivity } from './seasonal-activities.mjs';
+import { doubleDanActivity } from './double-dan-activities.mjs';
 import { claimComicDrama, claimTournamentDaily, openSeasonChests } from './side-rewards.mjs';
 import { merchantActivity } from './merchant-activity.mjs';
 import { runAllianceAutomation } from './alliance-automation.mjs';
 import { isGuildShipPush, serviceGuildShips, watchGuildShipPushes } from './guild-ships.mjs';
 import { serviceGuildForts } from './guild-forts.mjs';
-import { recallSiliconForEvent, runSiliconMining, siliconRecallOpensAt, settleSiliconEventRecalls, watchSiliconMining, siliconInterval } from './silicon-mining.mjs';
+import { recallSiliconForEvent, runSiliconMining, siliconRecallOpensAt, siliconStopDispatchOpensAt, settleSiliconEventRecalls, watchSiliconMining, siliconInterval } from './silicon-mining.mjs';
 import { runResourceFields } from './resource-field-automation.mjs';
 import { runHeroRaidAutomation } from './hero-raid-automation.mjs';
 import { merchantMonitorSeconds, watchMerchant } from './merchant-monitor.mjs';
@@ -35,6 +36,7 @@ import { serviceBoats } from './boats.mjs';
 import { sweepTrials } from './trials.mjs';
 import { claimGuildWelfare } from './guild.mjs';
 import { claimWorldOnlineReward } from './world-online-rewards.mjs';
+import { claimOnlineGift } from './online-gift.mjs';
 import { runExtraTrialSweeps } from './trial-sweeps.mjs';
 import { fishOnce } from './fishing.mjs';
 import { upgradeFishingOnce } from './fishing-upgrade.mjs';
@@ -203,6 +205,10 @@ export async function runLoop(client, protocol, {
     if (!isEnabled?.('worldOnlineRewards')) return Infinity;
     return (rewards.scheduledAt('worldOnlineRewards') ?? 0) * 1000 - (client.serverClockOffsetMs || 0);
   };
+  const onlineGiftNext = () => {
+    if (!isEnabled?.('onlineGiftRewards')) return Infinity;
+    return (rewards.scheduledAt('onlineGiftRewards') ?? 0) * 1000 - (client.serverClockOffsetMs || 0);
+  };
   let merchantRunAfter = 0;
   const merchantNext = () => merchantSelected()
     ? Math.max(merchantRunAfter, merchantMonitor.nextCheckAt * 1000 - (client.serverClockOffsetMs || 0)) : Infinity;
@@ -226,7 +232,7 @@ export async function runLoop(client, protocol, {
   const recallStarts = { treasure: null, cityWar: null };
   const recallEnabled = source => {
     const settings = getSettings(), p = settings?.[source];
-    return p?.recallSilicon && p.fleetIds?.length > 0 &&
+    return p?.recallSilicon && p.recallFleetIds?.length > 0 &&
       (source === 'treasure' ? treasureAutomationEnabled(settings) : cityWarEnabled(settings));
   };
   function recallWindowStart(source, eventAt) {
@@ -234,9 +240,18 @@ export async function runLoop(client, protocol, {
   }
   function inRecallWindow(source, id) {
     const eventAt = recallStarts[source], from = recallWindowStart(source, eventAt), now = serverNowSeconds();
-    return from !== null && now >= from && now < eventAt && getSettings()[source].fleetIds.includes(id);
+    return from !== null && now >= from && now < eventAt && getSettings()[source].recallFleetIds.includes(id);
   }
   const heldForEvent = id => inRecallWindow('treasure', id) || inRecallWindow('cityWar', id);
+  function stopDispatchWindowStart(source, eventAt) {
+    return recallEnabled(source) ? siliconStopDispatchOpensAt(getSettings()[source], eventAt) : null;
+  }
+  function inStopDispatchWindow(source, id) {
+    const eventAt = recallStarts[source], from = stopDispatchWindowStart(source, eventAt), now = serverNowSeconds();
+    return from !== null && now >= from && now < eventAt && getSettings()[source].recallFleetIds.includes(id);
+  }
+  // 提前召回和停止派遣只控制所选舰队，其他硅矿舰队照常自动占矿且不会被提前召回。
+  const dispatchStopped = id => inStopDispatchWindow('treasure', id) || inStopDispatchWindow('cityWar', id);
   const recallRuntime = () => !stop.aborted && runtimeActive() && client.connected !== false;
   function treasureScanTimes(now, refreshTime) {
     const p = getSettings()?.treasure;
@@ -285,6 +300,11 @@ export async function runLoop(client, protocol, {
   let treasureFleetVersion = 0;
   scheduler.listen(client, 'message', ({ name, body }) => {
     if (name === 'SCAllActivity' || name === 'SCServerTimeChanged') wakeActivities();
+    if (name === 'SCTradeOpen'
+      || (name === 'SCAllActivity' && (body?.trade !== undefined || !client.protocol?.SCTradeOpen))) {
+      client.tradeWindow = body?.trade ?? null;
+      wakeActivities();
+    }
     if (name === 'SCTreasureLootRefresh') { recallStarts.treasure = null; treasureScan.invalidate(); }
     if (name === 'SCTreasureLootUpdate') {
       const p = getSettings()?.treasure;
@@ -390,6 +410,7 @@ export async function runLoop(client, protocol, {
   // Main-round checkpoints and the idle wait consult the same fleet deadlines.
   const mainScanNext = () => Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), radarScan.nextAt(), resourceFieldsNext());
   scheduler.listen(client, 'pong', () => scheduler.wakeIfEarlier(Math.min(treasureScan.nextAt(), cityWarScan.nextAt(), worldOnlineNext(), homelandNext())));
+  scheduler.listen(client, 'pong', () => scheduler.wakeIfEarlier(onlineGiftNext()));
   const dispatchNext = () => dispatchSettingsPending ? 0 : Math.min(
     mainScanNext(), siliconNext(),
     fleetMaintenanceEnabled(getSettings()) ? maintenanceAt : Infinity,
@@ -509,6 +530,19 @@ export async function runLoop(client, protocol, {
         if (!entry.skipped) summary.tasks.planned++;
         logReward({ ...entry, taskKey: 'worldOnlineRewards' }, '联盟/城战');
       } catch (error) { phaseFailure('tasks', '城战在线奖励', error, 'worldOnlineRewards'); }
+    }
+    async function checkOnlineGift() {
+      if (onlineGiftNext() > Date.now()) return;
+      // 读取失败也留出退避时间；档位和重试时间由领取流程覆盖。
+      rewards.defer('onlineGiftRewards', rewards.now() + 60);
+      try {
+        const entry = await claimOnlineGift(client, config, player, {
+          ledger: usageLedger, enabled: () => serviceActive('onlineGiftRewards'), scheduler: rewards,
+        });
+        summary.tasks.results.push(entry);
+        if (!entry.skipped) summary.tasks.planned++;
+        logReward({ ...entry, taskKey: 'onlineGiftRewards' });
+      } catch (error) { phaseFailure('tasks', '在线礼包', error, 'onlineGiftRewards'); }
     }
     const takeoverReason = key => {
       if (key === 'heroGrowth') return '指定英雄养成';
@@ -751,7 +785,7 @@ export async function runLoop(client, protocol, {
         if (task === (getSettings()?.treasure?.follow ? 'follow' : 'treasure') && recallEnabled('treasure')) await checkTreasure();
       }
       siliconPreference = getSettings()?.silicon; const version = siliconVersion;
-      try { await runSiliconMining(client, protocol, config, player, { getSettings, ledger: usageLedger, guard, heldForEvent,
+      try { await runSiliconMining(client, protocol, config, player, { getSettings, ledger: usageLedger, guard, heldForEvent, dispatchStopped,
         enabled: () => !stop.aborted && runtimeActive() && client.connected !== false && getSettings()?.silicon?.enabled,
         report: entry => serviceReport('world', '硅矿')({ ...entry, taskKey: 'silicon.enabled' }) }); }
       catch (error) { phaseFailure('world', '硅矿检查', error, 'silicon.enabled'); }
@@ -870,10 +904,13 @@ export async function runLoop(client, protocol, {
     async function prepareSiliconRecall(source, eventAt, miners = []) {
       recallStarts[source] = eventAt;
       const from = recallWindowStart(source, eventAt);
-      if (from === null) return [];
+      const stopAt = stopDispatchWindowStart(source, eventAt);
+      if (from === null) return stopAt !== null && stopAt > serverNowSeconds() ? [stopAt] : [];
       const now = serverNowSeconds();
-      if (now < from || now >= eventAt) return [from];
-      const settings = getSettings(), fleetIds = settings[source].fleetIds.filter(id => miners.includes(id));
+      if (now < from || now >= eventAt) {
+        return [from, ...(stopAt !== null && stopAt > now && stopAt !== from ? [stopAt] : [])];
+      }
+      const settings = getSettings(), fleetIds = settings[source].recallFleetIds.filter(id => miners.includes(id));
       const current = id => settings === getSettings() && recallStarts[source] === eventAt && inRecallWindow(source, id);
       const verifyStart = async () => {
         const war = source === 'cityWar', name = war ? 'WarDeclaration' : 'TreasureLootStats';
@@ -893,7 +930,9 @@ export async function runLoop(client, protocol, {
           report: entry => serviceReport('world', label)({ ...entry, taskKey: label }) });
       } catch (error) { phaseFailure('world', label + '提前召回', error); }
       // 城战休战期间通常只等开战；提前窗口内也按首奖时刻和配置间隔复查。
-      return [Math.min(eventAt, nextRewardAt ?? Infinity, serverNowSeconds() + settings[source].checkEverySeconds)];
+      const next = Math.min(eventAt, nextRewardAt ?? Infinity, serverNowSeconds() + settings[source].checkEverySeconds,
+        ...(stopAt !== null && stopAt > now ? [stopAt] : []));
+      return [next];
     }
     async function scanTreasure() {
       const started = serverNowSeconds();
@@ -1196,6 +1235,8 @@ export async function runLoop(client, protocol, {
         }
         const activityServices = { armsRaceRewards:militaryRewards, riverScore:riverActivity, riverPass:riverActivity, edictPass:edictPassActivity, seasonChest:openSeasonChests,
           riverHelp:riverActivity, compassDaily:compassActivity, compassAdGift:compassActivity, compassSpin:compassActivity, compassReward:compassActivity,
+          doubleDanSign:doubleDanActivity, doubleDanActive:doubleDanActivity, doubleDanDeal:doubleDanActivity, doubleDanKoi:doubleDanActivity,
+          doubleDanParty:doubleDanActivity, doubleDanPartyPass:doubleDanActivity, doubleDanWish:doubleDanActivity, doubleDanPlant:doubleDanActivity,
           merchantTrade:merchantActivity, merchantRewards:merchantActivity, beautyVotes:beautyActivity, beautyGift:beautyActivity };
         for (const [key,service] of Object.entries(activityServices)) {
           yield;
@@ -1579,12 +1620,17 @@ export async function runLoop(client, protocol, {
       if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: () => Math.min(guildShipNext(), mainScanNext(), worldOnlineNext(), meritNext(), homelandNext()),
+      nextAt: () => Math.min(guildShipNext(), merchantNext(), extendedNext(), mainScanNext(), worldOnlineNext(), onlineGiftNext(), meritNext(), homelandNext()),
       runPending: async () => {
         await checkGuildShip();
+        // 海商王有独立的到秒监控；主轮再长，到期也必须在这里接续，不能等到活动段或轮间。
+        await checkMerchant();
+        // 主轮步骤可能持续很久；联盟、工事和超凡英雄检查同样按到期时间在主轮间接续。
+        await checkExtended();
         await checkMeritDue();
         if (mainScanNext() <= Date.now()) await checkDispatch();
         await checkWorldOnline();
+        await checkOnlineGift();
         await checkHomeland();
       },
       afterStep: () => checkFactoryDue({ checkpoint: true }),
@@ -1608,7 +1654,7 @@ export async function runLoop(client, protocol, {
             weeklyDeadline ? weeklyDeadline * 1000 - (client.serverClockOffsetMs || 0) : Infinity);
           const activityAt = activityVersion !== roundActivityVersion ? 0
             : nextActivityBoundary(client, activityConfigured, roundStartedMs);
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), meritNext(), homelandNext(),
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineGiftNext(), meritNext(), homelandNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
             antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
@@ -1621,6 +1667,7 @@ export async function runLoop(client, protocol, {
           await scheduler.runDue('guildShip', guildShipNext, checkGuildShip);
           await scheduler.runDue('dispatch', dispatchNext, checkDispatch);
           await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
+          await scheduler.runDue('onlineGiftRewards', onlineGiftNext, checkOnlineGift);
           await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
           await scheduler.runDue('homeland', homelandNext, checkHomeland);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();

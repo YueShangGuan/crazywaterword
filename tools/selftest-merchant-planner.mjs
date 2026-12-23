@@ -1505,4 +1505,22 @@ test('满舱组合按排序与小规模穷举一致，兼容余数、本金和�
   }
 });
 
+test('到港后正收益候选全部售罄才标记，仍有可买候选时不算售罄', () => {
+  const f = fixture();
+  const plan = () => {
+    const diagnostics = {};
+    planMerchant(f.config, f.event, f.state, f.market, f.radar, f.now, f.visited,
+      { settings: f.settings, markets: f.markets, diagnostics });
+    return diagnostics;
+  };
+  f.market.goods = [{ goodsId: 1, price: 50, stock: 20 }];
+  let diagnostics = plan();
+  assert.equal(diagnostics.soldOut, true);
+  assert.deepEqual(diagnostics.soldOutGoods, [1]);
+  f.market.goods = [{ goodsId: 1, price: 50, stock: 20 }, { goodsId: 2, price: 100, stock: 19 }];
+  diagnostics = plan();
+  assert.equal(diagnostics.soldOut, false, '还有可买的盈利候选时，不因某一种货售罄停针');
+  assert.deepEqual(diagnostics.soldOutGoods, [1]);
+});
+
 console.log('海商王纯策略验证完成：' + tests + ' 项');

@@ -244,7 +244,11 @@ export async function runAllianceAutomation(client, protocol, config, player, { 
       const p = getSettings().alliance;
       if ((ledger.snapshot().counters.allianceTech ?? 0) >= p.techDailyLimit) return;
       const view = await readGuildTech(client, config, player, { ledger });
-      const chosen = view.rows.find(row => row.canUpgrade && (!p.techIds?.length || p.techIds.includes(String(row.id))));
+      const selected = p.techIds?.length ? new Set(p.techIds.map(String)) : null;
+      const candidates = selected ? view.rows.filter(row => selected.has(String(row.id))) : view.rows;
+      if (selected && !candidates.length) return emit({ key: 'allianceTech', label: '联盟科技自动升级', skipped: true,
+        reason: '所选科技均不属于当前赛季（S' + view.season + '），请重新勾选当前赛季的科技' });
+      const chosen = candidates.find(row => row.canUpgrade);
       if (!chosen) return emit({ key: 'allianceTech', label: '联盟科技自动升级', skipped: true, reason: view.reason || '所选科技暂无可用升级或科技点不足' });
       const result = await upgradeGuildTech(client, config, player, { techId: chosen.id, expectedLevel: chosen.level, maxCost: chosen.cost, expectedIdentity: view.identity, ledger,
         counters: { allianceTech: 1 }, limits: { allianceTech: p.techDailyLimit },

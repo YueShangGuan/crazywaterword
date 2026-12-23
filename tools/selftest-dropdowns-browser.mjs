@@ -198,7 +198,7 @@ try {
       fields: [{ key: 'guildShip.disabledMaterials', label: '禁止消耗物料', kind: 'multi', catalog: 'materials' }],
       saving: false, prefix: 'activity-fixture', dataset: 'guildShipSetting', save: () => {}, title: '联盟商船', note: '',
     });
-    mutualDrafts.set(current, { target: 20, mode: 'selected', memberIds: [], askEnabled: false, askTarget: 20, askItemId: '', checkEverySeconds: 15,
+    mutualDrafts.set(current, { target: 20, mode: 'selected', memberIds: [], askEnabled: false, askTarget: 20, askItemId: '', askOutstanding: 0,
       data: { members, materials: [] }, loading: false, version: 0, savedVersion: 0, valid: true, saving: null, saveError: '' });
     renderGuildMutual(host, {}, current);
   });

@@ -1,0 +1,82 @@
+@layer page {
+  .page {
+    display: grid;
+    gap: 16px;
+  }
+  .intro {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .card p {
+    line-height: 1.5;
+  }
+  .fields {
+    display: grid;
+    gap: 16px;
+  }
+  .field {
+    display: grid;
+    gap: 8px;
+    color: var(--muted-foreground);
+    font-weight: 400;
+  }
+  .field > span:first-child {
+    font-size: 13px;
+  }
+  .field input {
+    width: 100%;
+    min-width: 0;
+  }
+  .formatField {
+    max-width: 260px;
+  }
+  .formatField select {
+    width: 100%;
+  }
+  .events {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 24px;
+    margin-top: 16px;
+  }
+  .event {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-width: 0;
+    padding: 8px 0;
+  }
+  .event span {
+    font-size: 14px;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .status {
+    margin: 0;
+    font-size: 12px;
+  }
+  .status[data-kind="error"] {
+    color: var(--destructive);
+  }
+  .note {
+    margin: 12px 0 0;
+    font-size: 12px;
+  }
+  @media (max-width: 640px) {
+    .events {
+      grid-template-columns: 1fr;
+    }
+    .actions {
+      justify-content: stretch;
+    }
+    .actions button {
+      flex: 1;
+    }
+  }
+}

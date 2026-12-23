@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultSettings, validateSettings, settingsCatalog, SETTINGS_FORMAT,
+import { defaultSettings, validateSettings, settingsCatalog, SETTINGS_FORMAT, SETTINGS_SCHEMA_VERSION,
   migrateSettingsVersion, importAutomationSettings, exportAutomationSettings,
   loadAutomationSettings, saveAutomationSettings } from '../src/automation-settings.mjs';
 import { cityWarFleetStrategy, cityWarUsesGlobalStrategy } from '../src/city-war-settings.mjs';
@@ -166,6 +166,26 @@ try {
     errorAt(input, 'cityWar.fleetStrategies.1远征船.cityRefs', { catalog });
     input.cityWar.fleetStrategies['1远征船'].cityRefs = [];
     assert.doesNotThrow(() => validateSettings(input, { catalog }));
+  });
+  test('兜底策略只有攻守优先策略，旧存档缺省补按队数与距离选择并拒绝无效值', () => {
+    const old = settings();
+    delete old.cityWar.fallbackAttackPriority; delete old.cityWar.fallbackDefencePriority;
+    fs.writeFileSync(file, JSON.stringify({ version: 1, accounts: { fallback: { settings: old, revision: 3 } } }));
+    const loaded = loadAutomationSettings('fallback', { file });
+    assert.equal(loaded.settings.cityWar.fallbackAttackPriority, 'fewestAllied');
+    assert.equal(loaded.settings.cityWar.fallbackDefencePriority, 'fewestAllied');
+    const imported = importAutomationSettings({ format: SETTINGS_FORMAT, version: SETTINGS_SCHEMA_VERSION, settings: old });
+    assert.equal(imported.cityWar.fallbackAttackPriority, 'fewestAllied');
+    const explicit = settings();
+    explicit.cityWar.fallbackAttackPriority = 'original';
+    explicit.cityWar.fallbackDefencePriority = 'original';
+    assert.equal(validateSettings(explicit).cityWar.fallbackAttackPriority, 'original');
+    assert.equal(importAutomationSettings(exportAutomationSettings(explicit)).cityWar.fallbackDefencePriority, 'original');
+    for (const field of ['fallbackAttackPriority', 'fallbackDefencePriority']) {
+      for (const value of ['selected', '', null, true, ['fewestAllied']]) {
+        const bad = settings(); bad.cityWar[field] = value; errorAt(bad, 'cityWar.' + field);
+      }
+    }
   });
   console.log(`城战独立策略配置专项：${passed}/${passed} 组通过`);
 } finally {

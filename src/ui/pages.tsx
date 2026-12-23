@@ -7,7 +7,7 @@ import { Switch } from "./switch"
 import { HelpTip } from "./help-tip"
 import { Badge } from "./badge"
 import { DialogFooter, DialogHeader, DialogTitle } from "./dialog"
-import { Backpack, Bookmark, BookmarkPlus, ChevronRight, Factory, Gem, Gift, LayoutGrid, type LucideIcon, MessageCircle, Music2, Package, Plus, QrCode, RefreshCw, Search, ShipWheel, Shirt, Smartphone, Sprout, Timer, Trash2, X } from "lucide-react"
+import { Backpack, Bell, Bookmark, BookmarkPlus, ChevronRight, Factory, Gem, Gift, LayoutGrid, type LucideIcon, MessageCircle, Music2, Package, Plus, QrCode, RefreshCw, Search, ShipWheel, Shirt, Smartphone, Sprout, Timer, Trash2, X } from "lucide-react"
 
 function Panel({title, help, titleAfter, children}: {title: string; help?: string; titleAfter?: React.ReactNode; children: React.ReactNode}) {
   return <Card><CardHeader><CardTitle className="title-with-help">{title}{help && <HelpTip title={title}>{help}</HelpTip>}</CardTitle>{titleAfter && <CardAction className="row-span-1 self-center max-md:col-span-2 max-md:col-start-1 max-md:row-start-2 max-md:justify-self-start">{titleAfter}</CardAction>}</CardHeader><CardContent>{children}</CardContent></Card>
@@ -290,7 +290,7 @@ export function inventoryPage() {
 export function heroesPage() {
   return renderToStaticMarkup(<div className="grid gap-3">
     <div id="items-root" />
-    <Card className="gap-3 py-4">
+    <Card id="equipment-crafting" className="gap-3 py-4">
       <CardHeader className="flex flex-row items-center justify-between">
         <CardTitle role="heading" aria-level={2}>装备制造</CardTitle>
         <Button id="crafting-refresh" type="button" variant="outline" size="sm">刷新装备厂</Button>
@@ -335,6 +335,7 @@ export function accountPage() {
     <div className="account-page-heading">
       <div className="account-page-title"><h2 className="text-xl font-semibold">账号</h2><span id="account-count" className="dim" aria-live="polite">正在读取</span></div>
       <div className="account-page-actions">
+        <Button id="account-notify-open" type="button" variant="outline" aria-label="消息提醒" aria-haspopup="dialog" aria-controls="account-notify-dialog"><Bell aria-hidden="true" /><span>消息<span className="max-sm:hidden">提醒</span></span></Button>
         <Button id="import-accounts" type="button" variant="outline" aria-label="导入账号"><span>导入<span className="max-sm:hidden">账号</span></span></Button>
         <input id="import-accounts-file" type="file" accept=".json,application/json" aria-label="选择账号备份文件" hidden />
         <Button id="export-accounts" type="button" variant="outline" aria-label="导出账号" aria-haspopup="dialog" aria-controls="account-export-dialog"><span>导出<span className="max-sm:hidden">账号</span></span></Button>
@@ -360,6 +361,14 @@ export function accountPage() {
       <div id="login-settings-root" data-account="">
         <p role="status" className="dim">正在载入登录设置…</p>
         <noscript>请启用 JavaScript 后编辑登录设置。</noscript>
+      </div>
+    </dialog>
+
+    <dialog id="account-notify-dialog" aria-labelledby="account-notify-title">
+      <div className="account-dialog-heading"><DialogHeader><DialogTitle id="account-notify-title" className="leading-snug">消息提醒</DialogTitle></DialogHeader><Button id="account-notify-close" type="button" size="icon-sm" variant="ghost" aria-label="关闭消息提醒"><X aria-hidden="true" /></Button></div>
+      <div id="notify-settings-root">
+        <p role="status" className="dim">正在载入消息提醒设置…</p>
+        <noscript>请启用 JavaScript 后编辑消息提醒。</noscript>
       </div>
     </dialog>
 

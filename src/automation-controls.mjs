@@ -23,7 +23,7 @@ for (const [key,label] of [
  add(key,label,'基地',{gates});
 }
 add('forge.enabled','装备自动锻造','装备');
-add('homeland.enabled','家园总开关','基地',{gates:['loop.world'],configuredFields:['freeStamina','freeBox','submitOrders','useSupplies','unlockFloors','clean','tech','upgrade'].map(key=>'homeland.'+key)});
+add('homeland.enabled','家园总开关','基地',{gates:['loop.world'],configuredFields:['freeStamina','freeBox','submitOrders','limitedOrders','useSupplies','unlockFloors','clean','tech','upgrade'].map(key=>'homeland.'+key)});
 add('homeland.useSupplies','整理并领取资源补给','基地',{gates:['loop.world','homeland.enabled']});
 for (const [key,label] of [['freeStamina','每日免费工坊体力'],['freeBox','工坊免费宝箱'],['submitOrders','自动完成工坊订单'],['unlockFloors','开放家园楼层'],['clean','打扫家园'],['tech','家园科技升级'],['upgrade','家园升级']])
  add('homeland.'+key,label,'基地',{gates:['loop.world','homeland.enabled']});

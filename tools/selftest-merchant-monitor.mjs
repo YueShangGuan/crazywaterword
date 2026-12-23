@@ -20,7 +20,7 @@ const smallConfig = { tables: { ActivityTradeCfg: { data: [
 ] } } };
 const event = () => ({ period: 1001, startTime: base / 1000 - 86400, endTime: base / 1000 + 86400 });
 
-function integration({ mainEveryMs = 3600000 } = {}) {
+function integration({ mainEveryMs = 3600000, enabledKeys = ['merchantTrade'] } = {}) {
   const f = seasonalFixture(), stop = { aborted: false }, sleeps = [], reports = [];
   Object.assign(f.settings.loop, { world: false, tasks: false, dailies: false, heroes: false, everySeconds: 3600 });
   f.settings.schedule.merchantTrade = true;
@@ -35,7 +35,7 @@ function integration({ mainEveryMs = 3600000 } = {}) {
   };
   const run = () => runLoop(f.client, f.protocol, {
     config: f.config, player: f.player, rounds: 2, everyMs: mainEveryMs, allowMutate: true,
-    getEveryMs: () => mainEveryMs, isEnabled: key => key === 'merchantTrade' && f.settings.schedule.merchantTrade,
+    getEveryMs: () => mainEveryMs, isEnabled: key => enabledKeys.includes(key) && (key !== 'merchantTrade' || f.settings.schedule.merchantTrade),
     getSettings: () => f.settings,
     usageLedger: ledger, stop,
     schedule: async work => {
@@ -102,6 +102,26 @@ try {
     assert.equal(monitor.observe({ event: event(), state, config: smallConfig, time: now, settings }), now + 300);
     off();
   });
+  await test('v80 海商王时段由独立 SCTradeOpen 推送更新，SCAllActivity 不再清空时段', () => {
+    const client = new EventEmitter(), now = wall / 1000;
+    client.protocol = { SCTradeOpen: function SCTradeOpen() {} };
+    const monitor = watchMerchant(client), off = monitor.subscribe(() => {});
+    client.emit('message', { name: 'SCTradeOpen', body: { trade: event() } });
+    assert.equal(monitor.due(), true);
+    monitor.defer(now + 1000);
+    client.emit('message', { name: 'SCAllActivity', body: { raid: [] } });
+    assert.equal(monitor.due(), false, '旧字段缺失不代表海商王时段已经结束');
+    client.emit('message', { name: 'SCTradeOpen', body: { trade: { ...event(), period: 1002 } } });
+    assert.equal(monitor.due(), true, '独立推送必须使旧时段失效');
+    off();
+
+    const legacy = new EventEmitter(), legacyMonitor = watchMerchant(legacy), legacyOff = legacyMonitor.subscribe(() => {});
+    legacy.emit('message', { name: 'SCAllActivity', body: { trade: event() } });
+    legacyMonitor.defer(now + 1000);
+    legacy.emit('message', { name: 'SCAllActivity', body: {} });
+    assert.equal(legacyMonitor.due(), true, '旧协议无独立推送时仍按 SCAllActivity 更新');
+    legacyOff();
+  });
   await test('当前港库存推送仅失效一次，远端推送不注入报价或发送请求', () => {
     const client = new EventEmitter(), monitor = watchMerchant(client), signals = [];
     client.request = () => { throw Error('推送不能发协议'); };
@@ -159,6 +179,13 @@ try {
     assert.equal(f.sleeps[0], 1000);
     assert(wall - base < 3600000);
     assert(f.scheduled() >= 2);
+  });
+  await test('主轮开始时已到期的海商王监控先接续，不等主轮走到活动段', async () => {
+    const f = integration({ enabledKeys: ['merchantTrade', 'armsRaceRewards'] });
+    f.reportHook(() => { if (f.state.writes.length >= 3) f.stop.aborted = true; });
+    await f.run();
+    assert.equal(f.state.writes[0].name, 'TradeBuyRequest', '军备竞赛领奖之前就应执行到期的海商王检查');
+    assert(f.state.writes.some(row => row.name === 'GetDailyRewardRequest'));
   });
   await test('隔夜满船在开市时清货，即使用针关闭也能紧接着采购首轮现货', async () => {
     const f = integration(), opening = f.now - 2 * 3600, start = opening - 3 * 3600;

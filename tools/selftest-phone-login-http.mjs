@@ -12,7 +12,7 @@ process.env.CW_CONFIG_PACK = path.join(directory, 'config.json');
 process.env.CW_CA_DIR = path.join(directory, 'certificates');
 fs.writeFileSync(process.env.CW_CONFIG_PACK, '[]');
 const { createConsole } = await import('../src/server.mjs');
-const { loadStore } = await import('../src/accounts.mjs');
+const { loadStore, saveStore } = await import('../src/accounts.mjs');
 const { GameClient } = await import('../src/client.mjs');
 const { describeRole, listGroup } = await import('../src/worlds.mjs');
 const { PHONE_LOGIN, encryptForm, decryptBody, loadDeviceProfile } = await import('../src/phone-login.mjs');
@@ -41,6 +41,7 @@ let smsStarted = null;
 let passwordFailure = false;
 let secondAccountFailure = false;
 let gameToken = 'fixture-token';
+let loginRejection = null;
 let externalCalls = 0;
 const roleFailures = new Set();
 const liveClients = new Set();
@@ -64,6 +65,11 @@ Object.defineProperty(GameClient.prototype, 'connected', { get() { return liveCl
 GameClient.prototype.connect = async function (login) {
   this.login = login;
   this.stopping = false;
+  if (loginRejection) {
+    this.closeReason = 'login-rejected';
+    throw Object.assign(new Error(`login rejected: result=${loginRejection.result} ${loginRejection.errorMessage || ''}`),
+      { loginResponse: loginRejection, recoverable: false });
+  }
   connections.push({ client: this, login });
   liveClients.add(this);
   const roles = roleLists.get(login.eworldParams.openId) || [];
@@ -401,9 +407,33 @@ try {
   assert.equal(loadStore().accounts.length, 1);
   assert.equal(loadStore().accounts[0].login.worldId, 3000000001);
   assert.equal(loadStore().accounts[0].lastSeen.nickname, '海风船长');
+  assert.equal(loadStore().accounts[0].phone, phone);
+  assert.equal(loadStore().accounts[0].automation.reloginRequired, false);
+  assert.deepEqual(await accountApi('accounts/login-prefill'), { id: 'fixture-game-id', phone });
   assert.equal(loadStore().accounts[0].automation.autoStart, false);
   assert.equal((await accountApi('loop')).running, false);
   assert.equal(connections.length, beforeSaveConnections, '新账号保存和读取状态不启动挂机连接');
+  // 登录时间戳过期会保留明确的重新登录标记，并返回该角色已记录的手机号。
+  loginRejection = { result: 2, errorMessage: 'timestamp expired' };
+  const expired = await nativeFetch(root + '/api/connect?account=fixture-game-id', {
+    method: 'POST', body: JSON.stringify({ confirm: true }), signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(expired.status, 400);
+  assert.match((await expired.json()).error, /login rejected: result=2 timestamp expired/);
+  assert.equal(loadStore().accounts[0].automation.reloginRequired, true);
+  assert.equal((await accountApi('accounts')).accounts[0].reloginRequired, true);
+  assert.deepEqual(await accountApi('accounts/login-prefill'), { id: 'fixture-game-id', phone });
+  assert.equal(liveClients.size, 0);
+  loginRejection = null;
+  // 没有手机号记录的已有角色，用手机号重新登录并保存后补记到该角色。
+  const withoutPhone = loadStore();
+  delete withoutPhone.accounts[0].phone;
+  saveStore(withoutPhone);
+  assert.deepEqual(await accountApi('accounts/login-prefill'), { id: 'fixture-game-id', phone: null });
+  const bindPhone = await request('', { confirm: true, phone, password });
+  assert.equal((await request('/save', { confirm: true, id: bindPhone.data.id, choiceId: bindPhone.data.choices[0].id })).status, 200);
+  assert.equal(loadStore().accounts.find(row => row.id === 'fixture-game-id').phone, phone);
+  assert.equal(loadStore().accounts.find(row => row.id === 'fixture-game-id').automation.reloginRequired, false);
   const configured = await accountApi('settings');
   configured.settings.schedule.mail = true;
   await accountApi('settings', { settings: configured.settings, revision: configured.revision, baseRevision: configured.baseRevision });
@@ -411,6 +441,7 @@ try {
   const initialSession = await waitForLoop('fixture-game-id', 3000000001);
   assert.equal(initialSession.loop.rounds, 0);
   assert.equal(loadStore().accounts[0].automation.autoStart, true);
+  assert.equal(loadStore().accounts[0].automation.reloginRequired, false, '连接成功后清除重新登录标记');
   const refreshRunning = await request('', { confirm: true, phone, password });
   const oldRunningClient = initialSession.client;
   const added = await request('/save', { confirm: true, id: refreshRunning.data.id, choiceId: refreshRunning.data.choices[1].id });
@@ -421,6 +452,7 @@ try {
   assert.equal(oldRunningClient.connected, true);
   assert.equal(loadStore().accounts.length, 2);
   assert.equal(loadStore().accounts[0].automation.autoStart, true);
+  assert.equal(loadStore().accounts.find(row => row.id === secondRoleId).phone, phone);
   const secondSettings = await accountApi('settings', undefined, secondRoleId);
   assert.equal(secondSettings.settings.schedule.mail, false);
   await assert.rejects(accountApi('accounts/pause', { paused: false, start: true }, secondRoleId), /自动项目/);

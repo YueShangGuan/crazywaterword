@@ -2,13 +2,13 @@
 
 在“账号 → 添加账号 → 微信扫码”中生成二维码，用手机微信核对应用宝授权提示并确认，然后选择游戏区服和角色保存。电脑微信和电脑抖音采集入口继续保留。
 
-此实现直接运行在项目的 Node.js 进程中。二维码与授权回调通过 HTTPS 获取，小游戏 code 通过原生 MMTLS 协议取得，再交给游戏渠道接口换取游戏凭据。没有额外的 Go/EXE/DLL、HTTP 服务、监听端口、SQLite 或授权管理后台，也不会下载第三方授权程序。扫码本身不需要浏览器自动化、系统代理或证书安装。
+此实现直接运行在项目的 Node.js 进程中。扫码前先通过应用宝订阅通道（出站 WSS，无本地监听端口）登记本次扫码的临时设备 `guid` 与 `qimei36`，并保持连接心跳；二者同时用于微信授权链接的 `state` 和授权回调的身份 Cookie。二维码与授权回调通过 HTTPS 获取，小游戏 code 通过原生 MMTLS 协议取得，再交给游戏渠道接口换取游戏凭据。没有额外的 Go/EXE/DLL、HTTP 服务、监听端口、SQLite 或授权管理后台，也不会下载第三方授权程序。扫码本身不需要浏览器自动化、系统代理或证书安装。
 
 ## 生命周期与数据
 
 - 二维码有效期为五分钟；扫码确认后另有两分钟完成授权交换，成功后另有十分钟选择角色并保存。
 - 取消、刷新、关闭弹窗或关闭控制台会中断未完成请求并释放临时连接；迟到响应不能恢复已取消的二维码或凭据。
-- 微信授权 Cookie、登录票据、MMTLS 密钥、小游戏一次性 code 仅留在当前登录的内存中，不进入账号接口响应和日志，也不落盘。
+- 微信授权 Cookie、登录票据、MMTLS 密钥、小游戏一次性 code 以及本次扫码的临时设备 `guid`、`qimei36` 仅留在当前登录的内存中，不进入账号接口响应和日志，也不落盘。二维码会话关闭、取消或到期时会释放设备订阅连接与心跳定时器。
 - `data/wechat-device.json` 仅保存本机随机设备种子，不含微信账号、票据或令牌。以临时授权身份摘要派生每个账号的稳定协议设备，避免每次扫码都随机更换设备；损坏的种子文件会报错，不会静默覆盖。
 - 用户保存角色后，游戏登录凭据才进入现有账号库。同一 openId 的微信扫码和旧电脑微信采集账号复用同一条记录，保留人工备注和已保存配置；新账号默认不挂机。
 - 读取角色会连接游戏，可能使同账号的游戏客户端下线。二维码授权成功不等于游戏角色已经保存。
@@ -21,7 +21,7 @@
 
 ## 验证与来源
 
-`npm run test:wechat-native` 运行二维码、MMTLS、小游戏取码、登录控制器、HTTP 账号保存和界面专项，使用固定协议向量、标准加密向量、假网络以及本机回环服务。专项同时纳入核心离线回归。离线测试不能代替真实微信授权及游戏登录验收。
+`npm run test:wechat-native` 运行二维码、应用宝设备登记、MMTLS、小游戏取码、登录控制器、HTTP 账号保存和界面专项，使用固定协议向量、标准加密向量、假网络以及本机回环服务。专项同时纳入核心离线回归。离线测试不能代替真实微信授权及游戏登录验收。
 
 2026-11-19 在 Node.js 22.17 上通过完整核心离线回归及桌面/手机浏览器验收；真实接口的二维码获取、MMTLS 握手，以及用户参与的扫码授权 → 小游戏 code → 游戏登录凭据交换均已验证成功。该诊断会话没有保存账号或连接游戏角色，真实角色读取与保存仍需在控制台完成。
 
@@ -29,11 +29,11 @@
 
 界面验收命令为 `npm run test:wechat-native:browser`，使用已有 Chrome/Edge 和模拟二维码，不下载浏览器，也不连接真实账号。
 
-协议参考固定在 [YYB-Go-Enhanced v0.3.10](https://github.com/525815266/YYB-Go-Enhanced/tree/9d5e2bd9389307e8cf3b7156336498d81ef7bc45)：
+协议参考固定在 [YYB-Go-Enhanced v0.3.23](https://github.com/525815266/YYB-Go-Enhanced/tree/709c4df98d97c8886f779de16f553579fbbce911)：应用宝登录的设备登记、`state` 与回调身份字段按该版本更新；基础二维码、票据、MMTLS 与取码流程沿用此前已核对的参考实现。
 
 | 本项目模块 | 参考协议代码 |
 | --- | --- |
-| `src/wechat/qr-session.mjs`、`login-buffer.mjs` | `internal/qr/qr.go`、`internal/protocol/loginbuffer.go` 的应用宝路径 |
+| `src/wechat/qr-session.mjs`、`login-buffer.mjs`、`appstore-device.mjs` | `internal/qr/qr.go`、`internal/qr/appstore_device.go`、`internal/qr/appstore_subscription.go`、`internal/qr/appstore_identity.go`、`internal/protocol/loginbuffer.go` 的应用宝路径 |
 | `bytes.mjs`、`mmtls-crypto.mjs`、`mmtls-wire.mjs`、`mmtls-client.mjs` | `internal/protocol/bytes.go` 及 `mmtls_*.go` |
 | `ilink.mjs`、`shortlink.mjs`、`newdns.mjs`、`code-client.mjs` | `ilink.go`、`login_code_response.go`、`shortlink.go`、`newdns.go` 及取码调用顺序 |
 | `game-auth.mjs` | PR #55 中的游戏渠道交换流程 |

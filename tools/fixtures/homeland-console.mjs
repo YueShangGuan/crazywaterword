@@ -105,7 +105,8 @@ export function createHomelandClient(protocol, id = 1, shared) {
       const pieceCfgId = state.drops?.shift() ?? tables.DualCombineProduceLibCfg.find(row => row.libId === cfg.libId)?.pieceId;
       newPiece.piece = { pieceCfgId, uid: (state.nextUid = (state.nextUid ?? 10000) + 1) };
       state.stamina -= cfg.cost;
-      if (cfg.count) { assert(produceCell.piece.produceLeft > 0); if (--produceCell.piece.produceLeft === 0) delete produceCell.piece; }
+      if (cfg.count) { assert(produceCell.piece.produceLeft > 0); --produceCell.piece.produceLeft; if (produceCell.piece.produceLeft === 0 && !cfg.cd) delete produceCell.piece; }
+      if (cfg.cd && produceCell.piece) produceCell.piece.produceCdTs = Math.floor((Date.now() + client.serverClockOffsetMs) / 1000) + cfg.cd;
       return { cellId: body.cellId, produceCell, newPiece };
     }
     if (name === 'DualCombineTakeFromChestRequest') {

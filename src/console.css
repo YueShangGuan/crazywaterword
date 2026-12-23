@@ -552,6 +552,9 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .trial-lineup-controls .choice-field>span { flex:none; white-space:nowrap }
 .trial-lineup-controls .saved-lineup-select { flex:1; width:0; min-width:0; max-width:none }
 .trial-lineup-controls [data-lineup-choice-status] { grid-column:1 / -1; overflow-wrap:anywhere }
+/* 主线多选阵容复用 config-multi 下拉；摘要按钮与同排 select 等高并占据可用宽度。 */
+.lineup-multi { flex:0 1 auto; min-width:min(13rem,100%) }
+.lineup-multi>summary { min-height:var(--compact-control-height); padding:4px 10px; gap:6px }
 .pirate-manual-choices .choice-field { display:flex; align-items:center; gap:6px; min-width:0 }
 .pirate-manual-choices .choice-field>span { white-space:nowrap }
 .pirate-manual-choices select { max-width:min(24em,65vw); text-overflow:ellipsis }
@@ -596,6 +599,9 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 #account-login-dialog { width:min(880px,calc(100vw - 32px)); max-width:none; padding:24px }
 #account-login-dialog[open] { grid-template-rows:auto minmax(0,1fr); overflow:hidden }
 #login-settings-root { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain }
+#account-notify-dialog { width:min(720px,calc(100vw - 32px)); max-width:none; padding:24px }
+#account-notify-dialog[open] { grid-template-rows:auto minmax(0,1fr); overflow:hidden }
+#notify-settings-root { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain }
 #account-export-dialog { width:min(480px,calc(100vw - 32px)); max-width:none; padding:24px }
 #account-export-dialog p { line-height:1.6; overflow-wrap:anywhere }
 .account-export-selection { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px }
@@ -629,7 +635,7 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
   .account-page-actions { gap:4px }
   .account-channel-grid { grid-template-columns:minmax(0,1fr) }
   .account-channel { min-height:88px }
-  #account-add-dialog,#account-worlds-dialog,#account-login-dialog,#account-export-dialog { padding:12px }
+  #account-add-dialog,#account-worlds-dialog,#account-login-dialog,#account-notify-dialog,#account-export-dialog { padding:12px }
   #account-add-dialog[open] { gap:12px }
   .account-dialog-heading { gap:12px }
 }

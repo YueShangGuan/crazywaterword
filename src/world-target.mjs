@@ -57,8 +57,11 @@ export async function readWorldTarget(client,protocol,config,player,settings,led
  const target=state.targets.find(t=>t.id===id);
  if(!target&&!state.reason)view.notes.push('此城市不是本联盟当前有效进攻或防守目标');
  if(target&&!cityWarTargetSelected(settings.cityWar,target))view.notes.push('此城市不在已保存的'+(target.role==='defence'?'防守':'进攻')+'目标范围');
- if(target)view.notes.push('此城市为'+(target.role==='defence'?'本盟防守':'本盟进攻')+'目标，仅安排对应职责的舰队');
- state.targets=target?[target]:[];
+ if(target)view.notes.push('此城市为'+(target.role==='defence'?'本盟防守':'本盟进攻')+'目标，对应职责舰队优先；原策略没有有效目标时，另一职责舰队也会按兜底策略出战');
+ // 兜底是否触发取决于完整目标集合，先按完整快照规划，再只保留前往此城的动作。
  const plan=planCityWar(state,settings,{keys:ledger.keyRecords(),pendingPetrol:pendingPetrol(ledger)});
+ plan.actions=plan.actions.filter(step=>step.cityId===id);
+ plan.targets=target?[target]:[];
+ if(plan.actions.some(step=>step.fallback))view.notes.push('原策略没有有效目标，前往此城的舰队按兜底策略出战');
  return {...view,...plan,notes:[...view.notes,...plan.notes],cost:target?.petrol??null};
 }

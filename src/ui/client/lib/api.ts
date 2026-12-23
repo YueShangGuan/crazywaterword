@@ -4,6 +4,10 @@ import {
   type LoginSettings,
   parseLoginSettings,
 } from "../contracts/login-settings";
+import {
+  type NotifySettings,
+  parseNotifySettingsResponse,
+} from "../contracts/notify-settings";
 
 declare global {
   interface Window {
@@ -43,15 +47,8 @@ export class ApiError extends Error {
   }
 }
 
-export function createAccountRequest(
-  accountId: string,
-  transport: typeof fetch = fetch,
-) {
-  if (!accountId) throw new Error("请先选择账号");
+export function createConsoleRequest(transport: typeof fetch = fetch) {
   return async (path: string, options: RequestInit): Promise<unknown> => {
-    const url = `${path}${path.includes("?") ? "&" : "?"}account=${encodeURIComponent(accountId)}`;
-    // An account is captured when this client is created. Never fall back to
-    // the server's active account or retry a write whose result is unknown.
     const writable = !["GET", "HEAD"].includes(
       (options.method ?? "GET").toUpperCase(),
     );
@@ -60,7 +57,7 @@ export function createAccountRequest(
     }
     const headers = new Headers(options.headers);
     if (pageVersion) headers.set("X-CW-Console-Version", pageVersion);
-    const response = await transport(url, {
+    const response = await transport(path, {
       credentials: "same-origin",
       ...options,
       headers,
@@ -102,6 +99,21 @@ export function createAccountRequest(
   };
 }
 
+export function createAccountRequest(
+  accountId: string,
+  transport: typeof fetch = fetch,
+) {
+  if (!accountId) throw new Error("请先选择账号");
+  const request = createConsoleRequest(transport);
+  // An account is captured when this client is created. Never fall back to
+  // the server's active account or retry a write whose result is unknown.
+  return (path: string, options: RequestInit): Promise<unknown> =>
+    request(
+      `${path}${path.includes("?") ? "&" : "?"}account=${encodeURIComponent(accountId)}`,
+      options,
+    );
+}
+
 export function createAccountApi(
   accountId: string,
   transport: typeof fetch = fetch,
@@ -116,6 +128,27 @@ export function createAccountApi(
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ settings, revision }),
+      }),
+  };
+}
+
+export function createNotifyApi(transport: typeof fetch = fetch) {
+  const request = createConsoleRequest(transport);
+  const parse = (payload: unknown) => parseNotifySettingsResponse(payload);
+  return {
+    load: (signal: AbortSignal) =>
+      request("/api/notify-settings", { signal }).then(parse),
+    save: (settings: NotifySettings) =>
+      request("/api/notify-settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ settings }),
+      }).then(parse),
+    test: () =>
+      request("/api/notify-settings/test", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
       }),
   };
 }

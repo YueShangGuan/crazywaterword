@@ -455,14 +455,26 @@ try {
     const disclosure = page.locator('.config-disclosure[aria-controls="config-field-progression-' + field + '-children"]');
     if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
   }
+  // 主线字段现为主选多选组件：先展开下拉再勾选预设复选框完成绑定。
+  const settingsPicker = () => page.locator('#config-field-lineups-mainlinePresetIds-picker');
+  const openSettingsPicker = async () => {
+    if ((await settingsPicker().getAttribute('open')) === null) await settingsPicker().locator('summary').click();
+  };
   const bindingSave = page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings' && response.request().method() === 'POST');
-  await page.locator('[data-lineup-binding="mainline"]').selectOption('qa-lineup');
+  await openSettingsPicker();
+  await settingsPicker().locator('label.config-option').filter({ hasText: '桌面验证阵容' }).locator('input').click();
   assert.equal((await bindingSave).status(), 200);
+  const settingsTrialPicker = raidId => page.locator('#config-field-lineups-trialPresets-' + raidId + '-picker');
+  const openSettingsTrialPicker = async raidId => {
+    if ((await settingsTrialPicker(raidId).getAttribute('open')) === null) await settingsTrialPicker(raidId).locator('summary').click();
+  };
   const trialBindingSave = page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings' && response.request().method() === 'POST');
-  await page.locator('[data-lineup-binding="trial:1"]').selectOption('qa-lineup');
+  await openSettingsTrialPicker('1');
+  await settingsTrialPicker('1').locator('label.config-option').filter({ hasText: '桌面验证阵容' }).locator('input').click();
   assert.equal((await trialBindingSave).status(), 200);
   const bound = loadAutomationSettings(accountId).settings.lineups;
   assert.equal(bound.mainlinePresetId, 'qa-lineup');
+  assert.deepEqual(bound.mainlinePresetIds, ['qa-lineup']);
   assert(bound.trialPresets.some(item => item.raidId === '1' && item.presetId === 'qa-lineup'));
   await page.locator('[data-lineup-view="mainline"]').click();
   await assertViewer(page, '桌面验证阵容');
@@ -478,17 +490,38 @@ try {
   const choicesBeforeChallenge = challengePayloads.length;
   const presetsBeforeChoices = structuredClone(loadAutomationSettings(accountId).settings.lineups.presets);
   const waitForChallengeChoices = async targetPage => {
-    for (const selector of ['#stage-lineup-control select', 'select[data-lineup-mode="trial:1"]', 'select[data-lineup-mode="trial:2"]']) {
-      await targetPage.locator(selector).locator('option[value="qa-lineup"]').waitFor({ state: 'attached' });
+    await targetPage.locator('#stage-lineup-control [data-lineup-picker] label.config-option')
+      .filter({ hasText: '桌面验证阵容' }).waitFor({ state: 'attached' });
+    for (const raidId of ['1', '2']) {
+      await trialChallengePicker(targetPage, raidId).locator('label.config-option')
+        .filter({ hasText: '桌面验证阵容' }).waitFor({ state: 'attached' });
     }
   };
   const waitForChoiceSave = async targetPage => {
     await targetPage.waitForFunction(() => ![...document.querySelectorAll('[data-lineup-choice-status]')]
       .some(status => !status.hidden && status.textContent));
   };
+  // 主线多选：先展开下拉；'' 对应「使用游戏当前阵容」，其余对应预设名。
+  const challengePicker = targetPage => targetPage.locator('#stage-lineup-control [data-lineup-picker][data-lineup-mode="mainline"]');
+  const trialChallengePicker = (targetPage, raidId) =>
+    targetPage.locator('#trial-view [data-lineup-picker][data-lineup-mode="trial:' + raidId + '"]');
+  const challengeOption = (targetPage, label) =>
+    challengePicker(targetPage).locator('label.config-option').filter({ hasText: label }).locator('input');
+  const trialChallengeOption = (targetPage, raidId, label) =>
+    trialChallengePicker(targetPage, raidId).locator('label.config-option').filter({ hasText: label }).locator('input');
+  const openChallengePicker = async targetPage => {
+    if ((await challengePicker(targetPage).getAttribute('open')) === null) await challengePicker(targetPage).locator('summary').click();
+  };
   const chooseChallengeLineup = async (key, value) => {
     const response = page.waitForResponse(result => new URL(result.url()).pathname === '/api/lineup-presets/bind' && result.request().method() === 'POST');
-    await page.locator('select[data-lineup-mode="' + key + '"]').selectOption(value);
+    if (key === 'mainline') {
+      await openChallengePicker(page);
+      await challengeOption(page, value === '' ? '使用游戏当前阵容' : '桌面验证阵容').click();
+    } else {
+      const raidId = key.slice('trial:'.length);
+      if ((await trialChallengePicker(page, raidId).getAttribute('open')) === null) await trialChallengePicker(page, raidId).locator('summary').click();
+      await trialChallengeOption(page, raidId, value === '' ? '使用游戏当前阵容' : '桌面验证阵容').click();
+    }
     assert.equal((await response).status(), 200);
     await waitForChoiceSave(page);
   };
@@ -499,8 +532,8 @@ try {
     await waitForChallengeChoices(page);
   };
   await waitForChallengeChoices(page);
-  assert.equal(await page.locator('#stage-lineup-control select').inputValue(), 'qa-lineup', '挑战页读取已保存的主线配置');
-  assert.equal(await page.locator('select[data-lineup-mode="trial:1"]').inputValue(), 'qa-lineup', '挑战页读取已保存的试炼配置');
+  assert.equal(await challengeOption(page, '桌面验证阵容').isChecked(), true, '挑战页读取已保存的主线配置');
+  assert.equal(await trialChallengeOption(page, '1', '桌面验证阵容').isChecked(), true, '挑战页读取已保存的试炼配置');
   await chooseChallengeLineup('mainline', '');
   assert.equal(loadAutomationSettings(accountId).settings.lineups.mainlinePresetId, '');
   await chooseChallengeLineup('mainline', 'qa-lineup');
@@ -516,14 +549,15 @@ try {
   assert.equal(await independent.page.evaluate(id => localStorage.getItem('lineup-choices:' + id), accountId), null);
   await independent.page.locator('#tabs [data-tab="stages"]').click();
   await waitForChallengeChoices(independent.page);
-  for (const key of ['mainline', 'trial:1', 'trial:2']) {
-    assert.equal(await independent.page.locator('select[data-lineup-mode="' + key + '"]').inputValue(), 'qa-lineup', '独立浏览器从账号配置读取 ' + key);
+  assert.equal(await challengeOption(independent.page, '桌面验证阵容').isChecked(), true, '独立浏览器从账号配置读取 mainline');
+  for (const raidId of ['1', '2']) {
+    assert.equal(await trialChallengeOption(independent.page, raidId, '桌面验证阵容').isChecked(), true, '独立浏览器从账号配置读取 trial:' + raidId);
   }
   await independent.context.close();
   await reloadChallengePage();
-  assert.equal(await page.locator('#stage-lineup-control select').inputValue(), 'qa-lineup');
-  assert.equal(await page.locator('select[data-lineup-mode="trial:1"]').inputValue(), 'qa-lineup');
-  assert.equal(await page.locator('select[data-lineup-mode="trial:2"]').inputValue(), 'qa-lineup');
+  assert.equal(await challengeOption(page, '桌面验证阵容').isChecked(), true);
+  assert.equal(await trialChallengeOption(page, '1', '桌面验证阵容').isChecked(), true);
+  assert.equal(await trialChallengeOption(page, '2', '桌面验证阵容').isChecked(), true);
   assert.equal(challengePayloads.length, choicesBeforeChallenge, '无需开始挑战，选择后刷新即可恢复');
   assert.deepEqual(loadAutomationSettings(accountId).settings.lineups, chosenBindings);
   await page.locator('#stage-lineup-control button').click();
@@ -539,7 +573,7 @@ try {
   const trialChallenge = page.waitForResponse(response => response.url().includes('/api/trials/challenge'));
   await trialRow.getByRole('button', { name: /挑战一次/ }).click();
   await trialChallenge;
-  assert(challengePayloads.some(item => item.path === '/api/stages/start' && item.lineupId === 'qa-lineup'));
+  assert(challengePayloads.some(item => item.path === '/api/stages/start' && Array.isArray(item.lineupIds) && item.lineupIds[0] === 'qa-lineup'));
   assert(challengePayloads.some(item => item.path === '/api/trials/challenge' && item.lineupId === 'qa-lineup'));
   await page.locator('#tab-stages').screenshot({ path: path.join(output, 'lineup-challenge-desktop.png'), animations: 'disabled' });
   await chooseChallengeLineup('mainline', '');
@@ -549,9 +583,10 @@ try {
   assert(!clearedBindings.trialPresets.some(binding => binding.raidId === '1'));
   assert(clearedBindings.trialPresets.some(binding => binding.raidId === '2' && binding.presetId === 'qa-lineup'));
   await reloadChallengePage();
-  assert.equal(await page.locator('#stage-lineup-control select').inputValue(), '', '改回当前阵容后刷新不能恢复旧的主线选择');
-  assert.equal(await page.locator('select[data-lineup-mode="trial:1"]').inputValue(), '');
-  assert.equal(await page.locator('select[data-lineup-mode="trial:2"]').inputValue(), 'qa-lineup', '清空一个试炼不影响其他试炼');
+  assert.equal(await challengeOption(page, '桌面验证阵容').isChecked(), false, '改回当前阵容后刷新不能恢复旧的主线选择');
+  assert.equal(await challengeOption(page, '使用游戏当前阵容').isChecked(), true);
+  assert.equal(await trialChallengeOption(page, '1', '桌面验证阵容').isChecked(), false);
+  assert.equal(await trialChallengeOption(page, '2', '桌面验证阵容').isChecked(), true, '清空一个试炼不影响其他试炼');
   await page.locator('#tabs [data-tab="settings"]').click();
   await page.locator('[data-config-tab="world"]').click();
   await page.locator('[data-config-group="progression"]').click();
@@ -559,20 +594,22 @@ try {
     const disclosure = page.locator('.config-disclosure[aria-controls="config-field-progression-' + field + '-children"]');
     if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
   }
-  assert.equal(await page.locator('[data-lineup-binding="mainline"]').inputValue(), '');
-  assert.equal(await page.locator('[data-lineup-binding="trial:1"]').inputValue(), '');
-  assert.equal(await page.locator('[data-lineup-binding="trial:2"]').inputValue(), 'qa-lineup');
+  assert.equal(await settingsPicker().locator('label.config-option').filter({ hasText: '桌面验证阵容' }).locator('input').isChecked(), false);
+  assert.equal(await settingsTrialPicker('1').locator('label.config-option').filter({ hasText: '桌面验证阵容' }).locator('input').isChecked(), false);
+  assert.equal(await settingsTrialPicker('2').locator('label.config-option').filter({ hasText: '桌面验证阵容' }).locator('input').isChecked(), true);
   const settingsBindingSave = page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings' && response.request().method() === 'POST');
-  await page.locator('[data-lineup-binding="mainline"]').selectOption('qa-lineup');
+  await openSettingsPicker();
+  await settingsPicker().locator('label.config-option').filter({ hasText: '桌面验证阵容' }).locator('input').click();
   assert.equal((await settingsBindingSave).status(), 200);
   await page.locator('#tabs [data-tab="stages"]').click();
-  await page.waitForFunction(() => document.querySelector('#stage-lineup-control select')?.value === 'qa-lineup');
+  await page.waitForFunction(() => document.querySelector('#stage-lineup-control [data-lineup-picker] input[aria-label="桌面验证阵容"]')?.checked === true);
   failNextBindingSave = true;
   const failedSave = page.waitForResponse(response => new URL(response.url()).pathname === '/api/lineup-presets/bind' && response.status() === 500);
-  await page.locator('#stage-lineup-control select').selectOption('');
+  await openChallengePicker(page);
+  await challengeOption(page, '使用游戏当前阵容').click();
   await failedSave;
   await page.locator('#tab-stages [data-lineup-choice-status]').filter({ hasText: '模拟阵容配置保存失败' }).first().waitFor();
-  assert.equal(await page.locator('#stage-lineup-control select').inputValue(), 'qa-lineup', '保存失败恢复服务器配置');
+  assert.equal(await challengeOption(page, '桌面验证阵容').isChecked(), true, '保存失败恢复服务器配置');
   assert.equal(loadAutomationSettings(accountId).settings.lineups.mainlinePresetId, 'qa-lineup');
   await chooseChallengeLineup('mainline', '');
   assert.equal(loadAutomationSettings(accountId).settings.lineups.mainlinePresetId, '');

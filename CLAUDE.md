@@ -69,7 +69,7 @@ npm run sync-art              # 同步素材；缓存缺图可加 -- --fetch
 - 挂机一轮是一个 `enqueue` 任务，可持续一分钟以上。新增只读路由用 `readJob` 或 `progressionJob(..., { read: true })`，队列忙时经 `GameClient.interleaveRead` 插在两次请求之间。`PromptResponse` 没有请求编号，不能让读取与其他请求同时在途；这条通道只能用于确实不改变游戏状态的读取。
 - 网页仅控制和订阅日志，关闭网页不停止后台 `loop.job`。业务日志经 `createConsole({ onLog })` 输出到 CLI；日志回调和 SSE 异常不能影响游戏任务，显式关闭控制台时再关闭 SSE。验证使用 `selftest-console-background.mjs` 的隔离账号与假客户端。
 - `activity-availability.mjs` 集中记录已确认结束活动的配置下线规则，依据见 `docs/activity-availability.md`。只过滤配置视图和有效调度，不删除 `automationTasks`、设置 schema 或历史值。服务器当前开放的对应子活动可覆盖旧下线记录；配置静态字段、动态补全、旧控制 API 和 loop 别名门控须一起检查，不能按“限时活动”整个分组停用。
-- 挂机使用外层运行 controller 和每连接独立 attemptController。普通网络、心跳连续超时和重传失败会中断旧轮次，待其退出后退避重连（3 秒起、最高 60 秒），保留进度、账本与预留。异地登录按账号的 `login.autoReconnect` 授权恢复，登录设置提供常规/深夜间隔、随机抖动及重试上限。未运行挂机的账号也按策略恢复连接并保持挂机停止状态。等待时间与已尝试次数持久保存以便重启接续，等待中保存配置立即重算下一次重试时间，页面读取遵守账号的重连等待。手动暂停、停止、断开或关闭自动重连取消重试，拒绝登录、协议错误及次数耗尽终止重试，手动暂停需明确恢复托管。重连后先自动同步工厂、农田和库存再接续原有任务，同步失败保留旧记录并暂缓写入。`GameClient.closeReason` 和登录错误 `recoverable` 决定分类。Webhook 仍未恢复。
+- 挂机使用外层运行 controller 和每连接独立 attemptController。普通网络、心跳连续超时和重传失败会中断旧轮次，待其退出后退避重连（3 秒起、最高 60 秒），保留进度、账本与预留。异地登录按账号的 `login.autoReconnect` 授权恢复，登录设置提供常规/深夜间隔、随机抖动及重试上限。未运行挂机的账号也按策略恢复连接并保持挂机停止状态。等待时间与已尝试次数持久保存以便重启接续，等待中保存配置立即重算下一次重试时间，页面读取遵守账号的重连等待。手动暂停、停止、断开或关闭自动重连取消重试，拒绝登录、协议错误及次数耗尽终止重试，手动暂停需明确恢复托管。重连后先自动同步工厂、农田和库存再接续原有任务，同步失败保留旧记录并暂缓写入。`GameClient.closeReason` 和登录错误 `recoverable` 决定分类。Webhook 通知为「账号 → 消息提醒」全局弹窗，设置独立保存到 `data/notify.json`，不进入账号或挂机配置导出；发送异步、10 秒超时、同账号同事件 30 分钟冷却，失败只记警告日志，不能阻塞连接恢复或挂机。测试覆盖 `tools/selftest-notify.mjs`。
 - CLI 的 `console-output.mjs` 在支持 VT 的 TTY 使用滚动区固定地址/提示，可信 HTTP(S) 启动地址以 OSC 8 超链接高亮，窄屏片段保持同一完整目标；日志分批且有界，非 TTY、dumb 或禁用固定区时保留纯文本；关闭恢复滚动区。不要绕过此输出器打印普通控制台日志或全局替换 console；`CW_PIN_HEADER=0` 可关闭顶部固定。
 - `reward-schedule.mjs` 记录奖励下次检查时间，相关推送提前唤醒。推送只触发串行检查，不能另开并行派遣绕过预算。
 - `accounts.mjs`、`capture.mjs`、`tools/mitm-*.mjs` 管理账号与采集。`src/platform/` 封装 Windows 代理和证书，以及客户端路径、浏览器和终端能力；macOS 使用微信容器缓存路径和系统 `open` 命令，缓存权限错误提供授权指引。`tools/start-console.mjs` 承担启动脚本逻辑。采集阶段与归属持久保存在 `data/capture-session.json`，恢复入口包括账号页按钮和 `start-console.cmd recover`。
@@ -117,6 +117,7 @@ npm run sync-art              # 同步素材；缓存缺图可加 -- --fetch
 - `fleet-settlement.mjs` 依据服务端状态核对占用。解除占用时保留防重证据与已确认费用，空闲不代表未知任务已成功。
 - `fleet-maintenance.mjs` 复用启用城战/巨轮的 `autoRepair` 和舰队名单，空闲后普通补满，不要求下一个目标或仍处于城战时段。同舰队取优先来源的维修参数，按实际汽油库存扣除待确认消费后核对费用。
 - `world-boss.mjs` 只在服务器当天参与次数为 0 时派一支空闲舰队；城战接续、万吨巨轮、首杀各自检查目标、耐久、汽油和持久防重记录。城战原生委任额度来自服务器 VIP 规则，未解锁时直接接管，额度未知时不能按零处理；防守队在城战时段首次检查就关闭原生委任，进攻队按 `cityWar.nativeCommissionLimit` 接续，默认 -1 等 VIP 额度用尽，0 直接接管，N 先用指定次数再关闭。关闭结果需回读 `MyFleetsResponse` 确认。
+- 城战舰队当前策略没有有效目标时按兜底策略处理：`cityWar.fallbackAttackPriority` / `cityWar.fallbackDefencePriority` 只决定兜底选城排序，来源固定为联盟有效进攻/防守目标。舰队先按本职兜底，本职无目标再转另一职责；只有两边都没有有效目标才不预留、不派遣，可交给硅矿等其他任务。
 - `equipment-forge.mjs` 管详细锻造，`equipment-crafting.mjs` 保留原手动制造。完工领取与续产独立控制。海兽放生与装备分解不能读取客户端本地锁定，页面帮助必须说明限制。`antique-upgrade.mjs` 管藏品激活、升星、大师等级和套装升级；激活只消耗对应碎片，升星可用万能碎片，套装与大师消耗金币/经验；结果未知时按持久键阻止重复发送。
 - `seasonal-activities.mjs` 与奖励模块处理新活动；消费动作与免费奖励分别门控。`side-rewards.mjs` 处理漫剧、擂台赛每日礼包和赛季宝箱；擂台赛状态只有推送，由 `server.mjs` 记在连接上。`gift-codes.mjs` 按账号保存记录，多账号各自排队、发送跨账号串行；未知或连接失败只停该账号，限频停止同批未发送账号，未知码不重发。
 - 世界地图自动刷新只读，移动位置按已同步行军数据推算。城池详情的手动派遣和宣战绑定账号、场景和预览，通过账号写队列复核后执行。

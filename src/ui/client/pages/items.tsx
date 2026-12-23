@@ -1,5 +1,12 @@
 import { Award, RefreshCw, ShieldHalf, SlidersHorizontal } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { useStore } from "zustand";
 import { Badge } from "../../badge";
@@ -32,6 +39,7 @@ import {
 import { ApiError, createAccountRequest } from "../lib/api";
 import { getConsoleStore } from "../lib/console-store";
 import styles from "./items.module.css";
+import { SupplyPanel } from "./supply-panel";
 
 const QUALITY_LABEL: Record<string, string> = {
   GREEN: "绿",
@@ -107,16 +115,18 @@ function ItemStars({ count }: { count: number }) {
 }
 
 function InventoryHeading({
+  title = "装备|徽章|补给",
   status,
   action,
 }: {
+  title?: string;
   status: string;
   action?: ReactNode;
 }) {
   return (
     <CardHeader>
       <CardTitle role="heading" aria-level={2}>
-        装备与徽章仓库
+        {title}
       </CardTitle>
       <CardDescription role="status">{status}</CardDescription>
       {action && <CardAction>{action}</CardAction>}
@@ -666,13 +676,18 @@ function RerollDialog({
   );
 }
 
-function ItemsPanel({ account }: { account: string }) {
+function InventoryPanel({
+  account,
+  kind,
+}: {
+  account: string;
+  kind: "equip" | "badge";
+}) {
   const api = useMemo(() => createAccountRequest(account), [account]);
   const [rows, setRows] = useState<ItemRow[]>([]);
   const [materials, setMaterials] = useState<Record<string, number>>({});
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [kind, setKind] = useState<"all" | "equip" | "badge">("all");
   const [quality, setQuality] = useState("");
   const [star, setStar] = useState("");
   const [minRating, setMinRating] = useState(0);
@@ -711,11 +726,16 @@ function ItemsPanel({ account }: { account: string }) {
     return () => controller.abort();
   }, [api, reload]);
 
+  const scoped = useMemo(
+    () => rows.filter((row) => row.kind === kind),
+    [rows, kind],
+  );
+
   const facets = useMemo(() => {
     const collect = (pick: (row: ItemRow) => string) =>
-      [...new Set(rows.map(pick).filter(Boolean))].sort();
+      [...new Set(scoped.map(pick).filter(Boolean))].sort();
     const attrs = new Map<string, number>();
-    for (const row of rows) {
+    for (const row of scoped) {
       for (const item of [...row.attrs, ...row.baseAttrs])
         attrs.set(item.name, (attrs.get(item.name) ?? 0) + 1);
     }
@@ -723,17 +743,16 @@ function ItemsPanel({ account }: { account: string }) {
       qualities: collect((row) => row.quality),
       types: collect((row) => (row.kind === "badge" ? "" : row.type)),
       careers: collect((row) => row.career),
-      stars: [...new Set(rows.map((row) => row.star))].sort((a, b) => b - a),
+      stars: [...new Set(scoped.map((row) => row.star))].sort((a, b) => b - a),
       attrs: [...attrs.entries()]
         .sort((a, b) => b[1] - a[1])
         .map(([name]) => name),
     };
-  }, [rows]);
+  }, [scoped]);
 
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const filtered = rows.filter((row) => {
-      if (kind !== "all" && row.kind !== kind) return false;
+    const filtered = scoped.filter((row) => {
       if (quality && row.quality !== quality) return false;
       if (star !== "" && String(row.star) !== star) return false;
       if (minRating && row.rating < minRating) return false;
@@ -762,7 +781,7 @@ function ItemsPanel({ account }: { account: string }) {
       name: (a, b) => a.name.localeCompare(b.name, "zh-CN"),
     };
     return [...filtered].sort(compare[sort]);
-  }, [rows, kind, quality, star, minRating, type, career, attr, query, sort]);
+  }, [scoped, quality, star, minRating, type, career, attr, query, sort]);
 
   const target = rows.find((row) => row.kind + row.uid === detail) ?? null;
   const filterCount = [
@@ -791,17 +810,19 @@ function ItemsPanel({ account }: { account: string }) {
     setCareer("");
     setAttr("");
   };
-  const filtered = filterCount > 0 || kind !== "all" || Boolean(query.trim());
+  const label = kind === "badge" ? "徽章" : "装备";
+  const filtered = filterCount > 0 || Boolean(query.trim());
   return (
     <Card className="gap-3 py-4">
       <InventoryHeading
+        title={`${label}仓库`}
         status={
           error ||
           (loading
             ? "正在读取仓库…"
             : filtered
-              ? `显示 ${shown.length} 件，共 ${rows.length} 件物品`
-              : `共 ${rows.length} 件物品`)
+              ? `显示 ${shown.length} 件，共 ${scoped.length} 件${label}`
+              : `共 ${scoped.length} 件${label}`)
         }
         action={
           <Button
@@ -818,26 +839,6 @@ function ItemsPanel({ account }: { account: string }) {
       />
       <CardContent className={styles.content}>
         <div className={styles.toolbar}>
-          <fieldset className={styles.kinds} aria-label="物品分类">
-            {(
-              [
-                ["all", "全部"],
-                ["equip", "装备"],
-                ["badge", "徽章"],
-              ] as const
-            ).map(([value, label]) => (
-              <Button
-                key={value}
-                type="button"
-                variant={kind === value ? "default" : "outline"}
-                size="sm"
-                aria-pressed={kind === value}
-                onClick={() => setKind(value)}
-              >
-                {label}
-              </Button>
-            ))}
-          </fieldset>
           <Input
             className={styles.search}
             type="search"
@@ -920,7 +921,7 @@ function ItemsPanel({ account }: { account: string }) {
                   ))}
                 </NativeSelect>
               </label>
-              {facets.types.length > 0 && (
+              {kind === "equip" && facets.types.length > 0 && (
                 <label htmlFor="items-type">
                   部位
                   <NativeSelect
@@ -1015,8 +1016,8 @@ function ItemsPanel({ account }: { account: string }) {
           )}
           {!shown.length && !loading && !error && (
             <div className="col-span-full grid justify-items-center gap-2 py-5 text-sm text-muted-foreground">
-              {rows.length ? "没有符合条件的物品" : "仓库里还没有装备或徽章"}
-              {rows.length > 0 && (
+              {scoped.length ? "没有符合条件的物品" : `仓库里还没有${label}`}
+              {scoped.length > 0 && (
                 <Button
                   type="button"
                   variant="outline"
@@ -1024,10 +1025,9 @@ function ItemsPanel({ account }: { account: string }) {
                   onClick={() => {
                     clearFilters();
                     setQuery("");
-                    setKind("all");
                   }}
                 >
-                  显示全部物品
+                  显示全部{label}
                 </Button>
               )}
             </div>
@@ -1058,10 +1058,70 @@ function ItemsPanel({ account }: { account: string }) {
   );
 }
 
+type ItemTab = "equip" | "badge" | "supply";
+const ITEM_TABS = [
+  ["equip", "装备"],
+  ["badge", "徽章"],
+  ["supply", "补给"],
+] as const;
+
+function ItemsTabs({
+  tab,
+  onChange,
+}: {
+  tab: ItemTab;
+  onChange: (tab: ItemTab) => void;
+}) {
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const index = ITEM_TABS.findIndex(([value]) => value === tab);
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % ITEM_TABS.length;
+    else if (event.key === "ArrowLeft")
+      next = (index - 1 + ITEM_TABS.length) % ITEM_TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = ITEM_TABS.length - 1;
+    else return;
+    event.preventDefault();
+    const value = ITEM_TABS[next][0];
+    onChange(value);
+    requestAnimationFrame(() =>
+      document.getElementById(`items-tab-${value}`)?.focus(),
+    );
+  };
+  return (
+    <div
+      role="tablist"
+      aria-label="装备、徽章与补给分类"
+      className="config-subtabs"
+      onKeyDown={onKeyDown}
+    >
+      {ITEM_TABS.map(([value, label]) => (
+        <button
+          key={value}
+          id={`items-tab-${value}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === value}
+          aria-controls={`items-panel-${value}`}
+          tabIndex={tab === value ? 0 : -1}
+          onClick={() => onChange(value)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ItemsPage() {
   const store = getConsoleStore();
   const active = useStore(store, (state) => state.view.page === "heroes");
   const account = useStore(store, (state) => state.currentAccountId);
+  const [tab, setTab] = useState<ItemTab>("equip");
+  useEffect(() => {
+    const crafting = document.getElementById("equipment-crafting");
+    if (crafting) crafting.hidden = tab !== "equip";
+  }, [tab]);
   const hint = useStore(store, (state) => {
     const id = state.currentAccountId;
     if (!id) return "请先选择账号。";
@@ -1073,13 +1133,37 @@ function ItemsPage() {
       : "连接当前账号后可查看装备。";
   });
   if (!active) return null;
-  if (!account || hint)
-    return (
-      <Card className="gap-3 py-4">
-        <InventoryHeading status={hint || "请先选择账号。"} />
-      </Card>
-    );
-  return <ItemsPanel key={account} account={account} />;
+  return (
+    <div className={styles.page}>
+      <div className={styles.tabsBar}>
+        <ItemsTabs tab={tab} onChange={setTab} />
+        {tab === "supply" && (
+          <span className="text-sm text-muted-foreground">
+            每个补给由 3 或 4 格组成，造型固定、不能旋转；同造型可能有不同属性。
+          </span>
+        )}
+      </div>
+      <div
+        role="tabpanel"
+        id={`items-panel-${tab}`}
+        aria-labelledby={`items-tab-${tab}`}
+      >
+        {!account || hint ? (
+          <Card className="gap-3 py-4">
+            <InventoryHeading status={hint || "请先选择账号。"} />
+          </Card>
+        ) : tab === "supply" ? (
+          <SupplyPanel key={account} account={account} />
+        ) : (
+          <InventoryPanel
+            key={`${account}:${tab}`}
+            account={account}
+            kind={tab}
+          />
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function mountItems(host: HTMLElement) {
