@@ -142,6 +142,21 @@ try {
       assert.ok(await firstGold.isVisible() && await secondGold.isVisible(), '切换后两张卡片都保留自己的余额');
       await cards.nth(0).getByRole('button', {name:'切换账号'}).click();
       await cards.nth(0).locator('[data-account-field="current"]').waitFor();
+      // 在配置页加载账号一后离开、到账号页切到账号二、再回到配置页：
+      // 不得用旧表单分组渲染新账号，也不得停留在「尚未载入」。
+      await page.locator('#tabs [data-tab="settings"]').click();
+      await page.locator('#config-account-name').filter({ hasText: '当前验收账号的挂机配置' }).waitFor();
+      await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
+      await page.locator('#tabs [data-tab="account"]').click();
+      await cards.nth(1).getByRole('button', {name:'切换账号'}).click();
+      await cards.nth(1).locator('[data-account-field="current"]').waitFor();
+      await page.locator('#tabs [data-tab="settings"]').click();
+      await page.locator('#config-account-name').filter({ hasText: '第二个验收账号的挂机配置' }).waitFor();
+      await page.locator('#config-state').filter({ hasText: '配置已同步' }).waitFor();
+      await page.locator('#config-fields .config-section').first().waitFor();
+      await page.locator('#tabs [data-tab="account"]').click();
+      await cards.nth(0).getByRole('button', {name:'切换账号'}).click();
+      await cards.nth(0).locator('[data-account-field="current"]').waitFor();
     }
     const first = cards.nth(0).locator('[data-account-action="loop"]');
     const second = cards.nth(1).locator('[data-account-action="loop"]');

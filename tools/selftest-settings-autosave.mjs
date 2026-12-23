@@ -1205,4 +1205,17 @@ await test('配置曾打开后经真实管理保存流程新增、改名和删�
   assert.equal(f.editor.saveError, null);
 });
 
+await test('切号离开配置页后清空旧分组，返回时重新载入新账号而不是停在尚未载入', async () => {
+  const f = fixture(); await f.load();
+  f.editor.groups.set('base', { id: 'base', category: 'base' });
+  f.change('b');
+  assert.equal(f.editor.owner, null);
+  assert.equal(f.editor.groups.size, 0, '清空表单后旧分组不能继续被激活');
+  await f.load();
+  assert.equal(f.editor.owner, 'b');
+  assert.ok(f.editor.draft);
+  assert.equal(f.node('config-account-name').textContent, '当前账号的挂机配置');
+  assert.equal(f.node('config-state').textContent.includes('尚未载入'), false);
+});
+
 console.log('配置自动保存专项 ' + passed + '/' + passed + ' 通过');

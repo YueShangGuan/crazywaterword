@@ -826,10 +826,11 @@ function configActivateGroup(id, focus = false, writeHash = true, categoryChange
   const changed = configEditor.selectedGroups[group.category] !== id;
   if (changed || categoryChanged) configEditor.selectedGroups = { ...configEditor.selectedGroups, [group.category]: id };
   const panel = $('config-panel-' + group.category);
+  if (!panel) return;
   const family = baseFamilies.find(item => item.groups.includes(id));
   if (family) {
     familyGroups.set(family.id, id);
-    $('config-base-sections').setAttribute('aria-labelledby', 'config-family-' + family.id);
+    $('config-base-sections')?.setAttribute('aria-labelledby', 'config-family-' + family.id);
     panel.querySelector('.config-subtabs').hidden = family.groups.length === 1;
     for (const tab of panel.querySelectorAll('[data-config-family]')) {
       const selected = tab.dataset.configFamily === family.id;
@@ -2054,6 +2055,9 @@ function configAccountChanged() {
   resetWorldMap();
   if (configEditor.owner === current) return;
   for (const widget of configEditor.widgets.values()) widget.nameHistory?.dispose();
+  // 表单 DOM 已清空，分组与控件表也必须同步清空；否则从其他页面切号后返回时，
+  // 回到配置页会先用旧分组去操作已不存在的面板并报错，配置载入随即被中断。
+  configEditor.fields.clear(); configEditor.widgets.clear(); configEditor.groups.clear();
   if ($('config-history-dialog')?.open) $('config-history-dialog').close();
   configWeeklyRankingReset();
   configCancelSaveTimer(); configEditor.savePromise = null; configEditor.saving = false; configEditor.saveError = null; configEditor.saveRetries = 0; configEditor.busy = false;
