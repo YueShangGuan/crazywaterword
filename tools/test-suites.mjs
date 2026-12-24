@@ -165,6 +165,7 @@ const progression = [
   'tools/selftest-equipment-automation.mjs',
   'tools/selftest-items.mjs',
   'tools/selftest-items-http.mjs',
+  'tools/selftest-inventory-filter.mjs',
   'tools/selftest-supplies.mjs',
   'tools/selftest-radar.mjs',
   'tools/selftest-radar-idle-repair.mjs',

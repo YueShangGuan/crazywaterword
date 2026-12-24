@@ -24,6 +24,10 @@ import {
   type SupplyRow,
 } from "../contracts/supplies";
 import { ApiError, createAccountRequest } from "../lib/api";
+import {
+  inventoryAttrFacets,
+  matchesInventoryAttr,
+} from "../lib/inventory-filter";
 import styles from "./supply-panel.module.css";
 
 const QUALITY_LABEL: Record<string, string> = {
@@ -850,11 +854,7 @@ export function SupplyPanel({ account }: { account: string }) {
     const sizes = [
       ...new Set(rows.map((row) => row.gridNum).filter((n) => n > 0)),
     ].sort((a, b) => b - a);
-    const attrs = new Map<string, number>();
-    for (const row of rows) {
-      for (const item of [...row.attrs, ...row.baseAttrs])
-        attrs.set(item.name, (attrs.get(item.name) ?? 0) + 1);
-    }
+    const attrs = inventoryAttrFacets(rows);
     const shapes = new Map<
       string,
       { key: string; pattern: string; gridNum: number }
@@ -871,9 +871,7 @@ export function SupplyPanel({ account }: { account: string }) {
     return {
       qualities,
       sizes,
-      attrs: [...attrs.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([name]) => name),
+      attrs,
       shapes: [...shapes.values()]
         .sort(
           (a, b) =>
@@ -896,11 +894,7 @@ export function SupplyPanel({ account }: { account: string }) {
       if (shape && shapeKey(row) !== shape) return false;
       if (status === "idle" && row.heroId) return false;
       if (status === "equipped" && !row.heroId) return false;
-      if (
-        attr &&
-        ![...row.attrs, ...row.baseAttrs].some((item) => item.name === attr)
-      )
-        return false;
+      if (attr && !matchesInventoryAttr(row, attr)) return false;
       if (
         needle &&
         !(

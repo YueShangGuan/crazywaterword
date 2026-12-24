@@ -26,6 +26,7 @@ const cases = [
   ['selftest-world-boss-lineups.mjs'],
   ['selftest-league-challenge.mjs'],
   ['selftest-react-client.mjs'],
+  ['selftest-inventory-filter.mjs'],
   ['selftest-supplies.mjs'],
   ['selftest-chat.mjs'],
   ['selftest-shops.mjs'],

@@ -38,6 +38,10 @@ import {
 } from "../contracts/items";
 import { ApiError, createAccountRequest } from "../lib/api";
 import { getConsoleStore } from "../lib/console-store";
+import {
+  inventoryAttrFacets,
+  matchesInventoryAttr,
+} from "../lib/inventory-filter";
 import styles from "./items.module.css";
 import { SupplyPanel } from "./supply-panel";
 
@@ -187,8 +191,7 @@ function InventoryItem({
 }) {
   const preview =
     (attributeName
-      ? (row.attrs.find((attr) => attr.name === attributeName) ??
-        row.baseAttrs.find((attr) => attr.name === attributeName))
+      ? row.attrs.find((attr) => attr.name === attributeName)
       : row.attrs.find((attr) => attr.rating === row.rating)) ??
     row.attrs[0] ??
     row.baseAttrs[0];
@@ -734,19 +737,12 @@ function InventoryPanel({
   const facets = useMemo(() => {
     const collect = (pick: (row: ItemRow) => string) =>
       [...new Set(scoped.map(pick).filter(Boolean))].sort();
-    const attrs = new Map<string, number>();
-    for (const row of scoped) {
-      for (const item of [...row.attrs, ...row.baseAttrs])
-        attrs.set(item.name, (attrs.get(item.name) ?? 0) + 1);
-    }
     return {
       qualities: collect((row) => row.quality),
       types: collect((row) => (row.kind === "badge" ? "" : row.type)),
       careers: collect((row) => row.career),
       stars: [...new Set(scoped.map((row) => row.star))].sort((a, b) => b - a),
-      attrs: [...attrs.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([name]) => name),
+      attrs: inventoryAttrFacets(scoped),
     };
   }, [scoped]);
 
@@ -758,11 +754,7 @@ function InventoryPanel({
       if (minRating && row.rating < minRating) return false;
       if (type && row.type !== type) return false;
       if (career && row.career !== career) return false;
-      if (
-        attr &&
-        ![...row.attrs, ...row.baseAttrs].some((item) => item.name === attr)
-      )
-        return false;
+      if (attr && !matchesInventoryAttr(row, attr)) return false;
       if (
         needle &&
         !(row.name + row.id + row.uid + row.wornBy)
