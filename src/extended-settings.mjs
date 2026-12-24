@@ -10,7 +10,7 @@ export const siliconFleetDefaults = id => ({ id, enabled: false, tiers: ['ORANGE
 export const EXTENDED_DEFAULTS = {
   alliance: { enabled: false, recruit: false, recruitDailyLimit: 0, recruitProduction: false,
     mutual: false, mutualMode: 'custom', autoHelp: false, autoAsk: false, allowedMaterials: [], blockedMaterials: [],
-    requestMaterials: [], memberIds: [], memberKeywords: [], stockReserve: 0, helpDailyLimit: 20, askDailyLimit: 20,
+    requestMaterials: [], memberIds: [], memberKeywords: [], stockReserve: 0, helpDailyLimit: 20, askDailyLimit: 20, askOutstanding: 0,
     collectGifts: false, autoTech: false, techIds: [], techDailyLimit: 20 },
   guildShip: { enabled: false, crew: false, captain: false, checkEverySeconds: 60, coinFilter: false,
     minCoinsSmall: 15, minCoinsMedium: 45, minCoinsLarge: 60, rewardFilter: false, rewardItems: [],
@@ -30,7 +30,7 @@ export const EXTENDED_CONSTRAINTS = {
   'heroRaid.retryTimes': int(100),
   'alliance.recruitDailyLimit': int(1000), 'alliance.mutualMode': choice('custom', 'exchange'),
   'alliance.allowedMaterials': list(), 'alliance.blockedMaterials': list(), 'alliance.requestMaterials': list(),
-  'alliance.memberIds': list(100), 'alliance.memberKeywords': list(30), 'alliance.stockReserve': int(), 'alliance.helpDailyLimit': int(1000), 'alliance.askDailyLimit': int(1000),
+  'alliance.memberIds': list(100), 'alliance.memberKeywords': list(30), 'alliance.stockReserve': int(), 'alliance.helpDailyLimit': int(1000), 'alliance.askDailyLimit': int(1000), 'alliance.askOutstanding': int(20),
   'alliance.techIds': list(), 'alliance.techDailyLimit': int(1000),
   'guildShip.minCoinsSmall': int(25), 'guildShip.minCoinsMedium': int(70), 'guildShip.minCoinsLarge': int(100),
   'guildShip.diamondDailyLimit': int(),

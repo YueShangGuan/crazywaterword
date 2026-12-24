@@ -14,7 +14,7 @@ let serial = 0, passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log('通过：' + name); };
 const settings = () => ({ alliance: { enabled: true, recruit: false, recruitDailyLimit: 0, recruitProduction: false, mutual: true,
   mutualMode: 'custom', autoHelp: false, autoAsk: false, allowedMaterials: [], blockedMaterials: [], requestMaterials: [], memberKeywords: [],
-  stockReserve: 0, helpDailyLimit: 20, askDailyLimit: 20, collectGifts: false, autoTech: false, techIds: [], techDailyLimit: 20 } });
+  stockReserve: 0, helpDailyLimit: 20, askDailyLimit: 20, askOutstanding: 0, collectGifts: false, autoTech: false, techIds: [], techDailyLimit: 20 } });
 function fixture() {
   const f = guildMutualFixture(), id = ++serial;
   f.player.playerId = String(9007199260000000n + BigInt(id));
@@ -126,6 +126,19 @@ try {
       await f.run(); assert.equal(f.asks().length, expected, '每日目标不是每轮新增次数');
     }
   });
+  await test('保持未领取求助限制发布条数，领取回赠后再补下一条', async () => {
+    const f = fixture(); Object.assign(f.settings.alliance, { autoAsk: true, requestMaterials: ['橡胶圈'], askDailyLimit: 5, askOutstanding: 1 });
+    await f.run(); assert.equal(f.asks().length, 1); assert.equal(f.state.peakAsk, 1);
+    await f.run(); assert.equal(f.asks().length, 1); assert.ok(f.reports.some(row => /保持 1 条未领取求助/.test(row.reason ?? '')));
+    f.state.own.find(row => !row.helper).helper = { playerId: f.friend, nickname: '同名盟友' };
+    await f.run(); assert.equal(f.asks().length, 2); assert.equal(f.state.peakAsk, 1);
+    await f.run(); assert.equal(f.asks().length, 2);
+    const g = fixture(); Object.assign(g.settings.alliance, { autoAsk: true, requestMaterials: ['橡胶圈'], askDailyLimit: 3, askOutstanding: 1 });
+    g.state.own = [{ reqId: '777001', reqItemId: '木材', endTime: Math.floor(Date.now() / 1000) + 3600 }];
+    await g.run(); assert.equal(g.asks().length, 1, '只统计当前求助材料的未领取记录');
+    const h = fixture(); Object.assign(h.settings.alliance, { autoAsk: true, requestMaterials: ['橡胶圈'], askDailyLimit: 3, askOutstanding: 0 });
+    await h.run(); assert.equal(h.asks().length, 3, '0 表示连续发满今日目标');
+  });
   await test('跨日重新计算求助与赠送额度，不沿用昨日已完成次数', async () => {
     const f = fixture(); Object.assign(f.settings.alliance, { autoAsk: true, autoHelp: true, requestMaterials: ['橡胶圈'], askDailyLimit: 3, helpDailyLimit: 2 });
     f.state.stock.橡胶圈 = 10;
@@ -144,18 +157,21 @@ try {
     f.state.stock.橡胶圈 = 0; f.state.workerOrder = [{ index: 1, requirements: [{ type: 0, id: '橡胶圈', num: 1 }] }];
     await f.run(); assert.equal(f.asks().length, 20); assert.equal(f.gifts().length, 0);
   });
-  await test('贡献模式固定当前赛季材料，未开放时不回退；材料自定义原值保留', async () => {
-    const f = fixture(); f.settings.alliance.autoAsk = true; f.settings.alliance.mutualMode = 'exchange'; f.settings.alliance.requestMaterials = ['木材'];
-    assert.equal(allianceExchangeMaterial(f.player), '橡胶圈'); await f.run(); assert.equal(f.asks()[0].body.reqItemId, '橡胶圈');
-    const g = fixture(); g.settings.alliance.autoAsk = true; g.settings.alliance.mutualMode = 'exchange'; g.player.worldId = '3002001';
-    assert.equal(allianceExchangeMaterial(g.player), '珍珠胸针'); await g.run(); assert.equal(g.asks().length, 0);
-    assert.deepEqual(f.settings.alliance.requestMaterials, ['木材']);
+  await test('贡献模式未选材料固定当前赛季材料，主动选择后按所选材料且不回退未开放材料', async () => {
+    const f = fixture(); f.settings.alliance.autoAsk = true; f.settings.alliance.mutualMode = 'exchange';
+    assert.equal(allianceExchangeMaterial(f.player), '橡胶圈'); await f.run(); assert.equal(f.asks().length, 20); assert.ok(f.asks().every(row => row.body.reqItemId === '橡胶圈'));
+    const g = fixture(); Object.assign(g.settings.alliance, { autoAsk: true, mutualMode: 'exchange', requestMaterials: ['木材'], askDailyLimit: 2 });
+    await g.run(); assert.equal(g.asks().length, 2); assert.ok(g.asks().every(row => row.body.reqItemId === '木材'));
+    assert.deepEqual(g.settings.alliance.requestMaterials, ['木材']);
+    const h = fixture(); h.config.tables.GuildHelpCfg.data.push({ id: '钢板', season: 2 });
+    Object.assign(h.settings.alliance, { autoAsk: true, mutualMode: 'exchange', requestMaterials: ['钢板'] }); h.player.worldId = '1000001';
+    assert.equal(allianceExchangeMaterial(h.player), '橡胶圈'); await h.run(); assert.equal(h.asks().length, 0, '所选材料未在当前赛季开放时不回退');
   });
   await test('主动求助不受赠送白黑名单限制，贡献帮助忽略隐藏白名单但仍守禁用和昵称', async () => {
     const f = fixture(); Object.assign(f.settings.alliance, { autoAsk: true, autoHelp: true, allowedMaterials: ['木材'], blockedMaterials: ['橡胶圈'], requestMaterials: ['橡胶圈'] });
     await f.run(); assert.equal(f.asks().length, 20); assert.equal(f.gifts().length, 0);
     const g = fixture(); Object.assign(g.settings.alliance, { mutualMode: 'exchange', autoAsk: true, autoHelp: true, allowedMaterials: ['木材'], requestMaterials: ['木材'], blockedMaterials: ['橡胶圈'] });
-    await g.run(); assert.equal(g.asks()[0].body.reqItemId, '橡胶圈'); assert.equal(g.gifts().length, 0);
+    await g.run(); assert.equal(g.asks()[0].body.reqItemId, '木材'); assert.equal(g.gifts().length, 0);
     g.settings.alliance.blockedMaterials = []; g.settings.alliance.memberKeywords = ['不存在']; await g.run(); assert.equal(g.gifts().length, 0);
     g.settings.alliance.memberKeywords = []; await g.run(); assert.equal(g.gifts().length, 1);
     assert.deepEqual(g.settings.alliance.allowedMaterials, ['木材']); assert.deepEqual(g.settings.alliance.requestMaterials, ['木材']);

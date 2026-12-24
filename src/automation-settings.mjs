@@ -436,6 +436,10 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (plain(input) && plain(input.alliance) && !Object.hasOwn(input.alliance, 'askDailyLimit')) {
     input = { ...input, alliance: { ...input.alliance, askDailyLimit: DEFAULT_SETTINGS.alliance.askDailyLimit } };
   }
+  // 保持未领取求助是后加的条数上限，旧存档缺少时补 0（发满今日目标）。
+  if (plain(input) && plain(input.alliance) && !Object.hasOwn(input.alliance, 'askOutstanding')) {
+    input = { ...input, alliance: { ...input.alliance, askOutstanding: DEFAULT_SETTINGS.alliance.askOutstanding } };
+  }
   // 只蹲最高矿等阈值是后加设置项；旧存档与旧页面提交都缺这个键，只补缺失值，显式配置仍走严格校验。
   if (plain(input?.silicon) && !Object.hasOwn(input.silicon, 'seniorOnlyAfter')) {
     input = { ...input, silicon: { ...input.silicon, seniorOnlyAfter: DEFAULT_SETTINGS.silicon.seniorOnlyAfter } };

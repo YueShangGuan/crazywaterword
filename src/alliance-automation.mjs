@@ -35,7 +35,9 @@ function askMaterialAllowed(itemId, config, player, settings) {
   const world = exactAutomationId(player?.worldId), season = world ? Number(BigInt(world) / 1000000n % 1000n) : 0;
   if (!season || !rows(config, 'GuildHelpCfg').some(row => row.id === itemId && (row.season ?? 0) <= season)) return false;
   // 赠送白/黑名单不限制自己请求材料；贡献模式也不读取隐藏的自定义白名单。
-  return settings.alliance.mutualMode !== 'exchange' || itemId === allianceExchangeMaterial(player);
+  // 贡献模式未主动选择材料时固定本赛季贡献材料；明确选择后按所选材料求助。
+  const selected = settings.alliance.requestMaterials ?? [];
+  return settings.alliance.mutualMode !== 'exchange' || selected.includes(itemId) || itemId === allianceExchangeMaterial(player);
 }
 
 export function allianceRecruitDemand(view, settings, usage = {}) {
@@ -78,7 +80,7 @@ async function aidState(client, protocol, config, player, settings, enabled, { l
 
 function chooseAskItem(state, config, player, settings) {
   const p = settings.alliance;
-  const selected = p.mutualMode === 'exchange' ? [allianceExchangeMaterial(player)] : p.requestMaterials?.length ? p.requestMaterials :
+  const selected = p.requestMaterials?.length ? p.requestMaterials : p.mutualMode === 'exchange' ? [allianceExchangeMaterial(player)] :
     [...state.reserved].filter(([id, need]) => need > (state.stock.get(id) ?? 0)).map(([id]) => id).concat(state.missingItems ?? []);
   return selected.find(id => askMaterialAllowed(id, config, player, settings)) ?? null;
 }
@@ -155,6 +157,12 @@ async function runMutual(client, protocol, config, player, { getSettings, ledger
         const limit = Math.min(askTarget, state.askLimit);
         if (Math.max(state.askUsed, ledger.snapshot().counters.guildAidAsks ?? 0) >= limit) break;
         if (!askMaterialAllowed(askItem, config, player, getSettings())) break;
+        const keep = getSettings().alliance.askOutstanding ?? 0;
+        const outstanding = state.ownRequests.filter(row => row.itemId === askItem && !row.ready && row.endTime > nowOf(client)).length;
+        if (keep > 0 && outstanding >= keep) {
+          report({ key: 'allianceAsk', label: '联盟自动求助', skipped: true, reason: '已保持 ' + outstanding + ' 条未领取求助（上限 ' + keep + '），等待领取后继续' });
+          break;
+        }
         const key = 'guildAidAsk:' + state.worldId + ':' + state.playerId + ':' + day + ':' + state.askUsed;
         if (ledger.hasKey(key)) break;
         const token = ledger.reserve({ guildAidAsks: 1 }, { guildAidAsks: limit }, { guildAidAsks: state.askUsed }, { uniqueKey: key,

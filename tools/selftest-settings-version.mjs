@@ -371,6 +371,42 @@ try {
     }
   });
 
+  test('联盟保持未领取求助补全旧配置，保留显式条数并校验边界', () => {
+    const settings = defaultSettings();
+    Object.assign(settings.alliance, { enabled: true, mutual: true, autoAsk: true, requestMaterials: ['橡胶圈'] });
+    delete settings.alliance.askOutstanding;
+    const before = structuredClone(settings);
+    for (const version of [1, SETTINGS_SCHEMA_VERSION]) {
+      fs.writeFileSync(file, JSON.stringify({ version: SETTINGS_SCHEMA_VERSION, accounts: {
+        keep: { settingsVersion: version, settings, revision: 3 },
+      } }));
+      const bytes = fs.readFileSync(file);
+      const loaded = loadAutomationSettings('keep', { file });
+      const imported = importAutomationSettings({ format: SETTINGS_FORMAT, version, settings });
+      assert.deepEqual(loaded.settings, imported);
+      assert.deepEqual(loaded.settings.alliance, { ...before.alliance, askOutstanding: 0 });
+      assert.deepEqual(fs.readFileSync(file), bytes, '补全只在内存进行');
+      assert.deepEqual(settings, before, '补全不修改输入');
+      saveAutomationSettings('keep', loaded.settings, { file, revision: loaded.revision });
+      assert.deepEqual(loadAutomationSettings('keep', { file }).settings, imported);
+    }
+    for (const askOutstanding of [0, 1, 20]) {
+      const explicit = defaultSettings();
+      explicit.alliance.askOutstanding = askOutstanding;
+      assert.equal(importAutomationSettings(exportAutomationSettings(explicit)).alliance.askOutstanding, askOutstanding);
+      const loaded = loadAutomationSettings('keep', { file });
+      saveAutomationSettings('keep', explicit, { file, revision: loaded.revision });
+      assert.equal(loadAutomationSettings('keep', { file }).settings.alliance.askOutstanding, askOutstanding);
+    }
+    for (const askOutstanding of [-1, 21, 1.5, '1', null, undefined]) {
+      const invalid = defaultSettings();
+      invalid.alliance.askOutstanding = askOutstanding;
+      assert.throws(() => validateSettings(invalid), error => !!error.fields?.['alliance.askOutstanding']);
+      assert.throws(() => importAutomationSettings({ format: SETTINGS_FORMAT, version: SETTINGS_SCHEMA_VERSION, settings: invalid }),
+        error => !!error.fields?.['alliance.askOutstanding']);
+    }
+  });
+
   test('旧互助开关在读取、导入、保存和重启后始终停用，不改变新版联盟授权', () => {
     for (const version of [1, SETTINGS_SCHEMA_VERSION]) for (const enabled of [false, true]) for (const mutual of [false, true]) {
       const settings = defaultSettings();
@@ -928,6 +964,7 @@ try {
       Object.assign(expected.pet, { levelUp: false, levelUids: [] });
       expected.treasure.chasePlayerIds = [];
       expected.alliance.memberIds = [];
+      expected.alliance.askOutstanding = 0;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
       expected.silicon.seniorOnlyAfter = 0;
