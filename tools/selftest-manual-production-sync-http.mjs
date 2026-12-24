@@ -141,7 +141,7 @@ async function fixture() {
   };
   return { id, state, get app() { return app; }, api, response, session, saved, pending, makePending, makeForge, close, restart };
 }
-function assertForgeSynchronized(forge) {
+function assertForgeSynchronized(forge, { autoArchived = false } = {}) {
   assert.equal(forge.ledger.hasKey(forge.key), false, '当前工厂应释放旧阻塞记录');
   assert.deepEqual(forge.ledger.snapshot().counters, forge.budget, '同步保留原锻造用量');
   const history = forge.ledger.keyRecords()['forgeHistory:' + forge.ticket.id];
@@ -154,8 +154,10 @@ function assertForgeSynchronized(forge) {
     assert.equal(history.confirmed, false);
     assert.equal(history.details.archivedFrom, forge.key);
     assert.equal(history.details.disposition, 'manual-handoff-sync');
-    assert.equal(forge.ledger.pendingCounters().forgeGold, 2000);
-    assert.equal(forge.ledger.pendingCounters().forgeStarts, 1);
+    assert.equal(forge.ledger.pendingCounters().forgeGold ?? 0, autoArchived ? 0 : 2000);
+    assert.equal(forge.ledger.pendingCounters().forgeStarts ?? 0, autoArchived ? 0 : 1);
+    assert.equal(history.expired === true, autoArchived, '顶号自动归档保留为未知，普通手动同步保留原待确认占用');
+    if (autoArchived) assert.equal(history.resolution.kind, 'auto-unknown');
     assert.equal(forge.ledger.confirmedCounters().forgeGold ?? 0, 0);
   }
 }
@@ -376,7 +378,7 @@ try {
     } finally { await f.close(); }
   });
 
-  await test('游戏顶号后明确恢复连接自动同步锻造，旧未知用量保持待确认', async () => {
+  await test('游戏顶号自动归档锻造并释放旧锁，明确恢复连接后自动同步当前工厂', async () => {
     const f = await fixture();
     try {
       await f.api('connect', {});
@@ -385,13 +387,16 @@ try {
       client.emit('fatal', { reason: 'SCChannelExpired' }); client.emit('close', { reason: 'kicked' });
       assert.equal(f.session().loginBlocked, true);
       assert.equal(f.saved().productionSyncRequired, true);
+      await waitFor(() => forge.ledger.recoveryView().total === 0, '顶号自动归档锻造');
+      assert.equal(forge.ledger.keyRecords()[forge.key].expired, true);
+      assert.equal(forge.ledger.pendingCounters().forgeGold ?? 0, 0);
       assert.equal(forge.ledger.hasKey(forge.key), true);
 
       await f.api('connect', {});
       assert.equal(f.state.logins, 2);
       assert.equal(f.session().loginBlocked, false);
       assert.equal(f.saved().productionSyncRequired, false);
-      assertForgeSynchronized(forge);
+      assertForgeSynchronized(forge, { autoArchived: true });
       assert.deepEqual(f.state.sends, ['LoginFinishRequest', 'LoginFinishRequest']);
     } finally { await f.close(); }
   });

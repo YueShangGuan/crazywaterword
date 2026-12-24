@@ -55,6 +55,7 @@ import { atomicJson, readJson, withFileLock as withStoreLock } from './json-stor
  * @property {(options?: {alive?: (attempt: Attempt, owner: {id: string, pid: number}) => boolean}) => number} discardUnsentFromDeadOwners
  * @property {() => {day: string, total: number, items: Array<{id: string, key: string|null, token: string, label: string, kind: string|null, phase: string, at: number|null, counters: Counters, hasPending: boolean, hasKey: boolean}>}} recoveryView
  * @property {(id: string, options: {token: string, action: 'archive'|'not-executed'|'cancel-unsent', reason?: string}) => {id: string, action: string, label: string}} resolveUncertain
+ * @property {(reason?: string) => {archived: number, items: Array<{id: string, key: string|null, label: string, phase: string, counters: Counters}>}} archiveUncertain
  */
 
 export const dataDirectory = () => process.env.CW_DATA_DIR ? path.resolve(process.env.CW_DATA_DIR) : path.resolve(import.meta.dirname, '../data');
@@ -140,6 +141,24 @@ function unresolvedRows(entry) {
 /** @param {{id: string, key: string|null, record: KeyRecord|null, reservation: Reservation|null, attempt: Attempt|null}} row */
 function recoveryToken(row) {
   return crypto.createHash('sha256').update(JSON.stringify([row.id, row.key, row.record, row.reservation, row.attempt])).digest('hex').slice(0, 32);
+}
+
+/** @param {LedgerEntry} entry @param {{id: string, key: string|null, record: KeyRecord|null, reservation: Reservation|null, attempt: Attempt|null}} row
+ * @param {{kind: string, reason: string, at: number}} resolution */
+function archiveUncertainRow(entry, row, { kind, reason, at }) {
+  const label = recoveryLabel(row.record ?? undefined, row.reservation ?? undefined);
+  const phase = row.attempt?.tracked === true ? row.attempt.phase : 'legacy';
+  const counters = copy(row.reservation?.counters ?? {});
+  if (row.record && row.key) {
+    // Replace instead of mutating in place so an open journal still observes
+    // the updated record for its next append.
+    entry.keys[row.key] = { ...row.record, expired: true, resolution: { kind, at, reason } };
+  }
+  if (row.reservation) delete entry.pending[row.id];
+  if (entry.attempts) delete entry.attempts[row.id];
+  rememberRecovery(entry, { action: 'archive', id: row.id, key: row.key, label, phase, at, counters,
+    ...(reason ? { reason } : {}) });
+  return { id: row.id, key: row.key, label, phase, counters };
 }
 
 /** @param {string} file @param {string} account @returns {string} */
@@ -693,7 +712,10 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
           }
           const record = entry.keys[uniqueKey];
           const reservation = entry.pending[record.id];
-          if (record.confirmed ? Boolean(reservation) : !reservation || reservation.uniqueKey !== uniqueKey) {
+          const alreadyArchived = !record.confirmed && record.expired === true;
+          if (record.confirmed ? Boolean(reservation)
+            : alreadyArchived ? Boolean(reservation) && reservation.uniqueKey !== uniqueKey
+              : !reservation || reservation.uniqueKey !== uniqueKey) {
             throw new Error('锻造记录与用量预留不一致，保留原记录');
           }
           if (!record.confirmed && Object.hasOwn(entry.keys, 'forgeHistory:' + record.id)) {
@@ -709,7 +731,11 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
             const archiveKey = 'forgeHistory:' + record.id;
             entry.keys[archiveKey] = { ...record, details: { ...record.details,
               archivedFrom: uniqueKey, disposition: 'manual-handoff-sync', archivedAt: now() } };
-            entry.pending[record.id].uniqueKey = archiveKey;
+            if (record.expired === true) {
+              // 顶号自动归档已经释放了这次未知操作的待确认占用。
+              delete entry.pending[record.id];
+              if (entry.attempts) delete entry.attempts[record.id];
+            } else entry.pending[record.id].uniqueKey = archiveKey;
             archived.push(archiveKey);
           }
           delete entry.keys[uniqueKey];
@@ -871,17 +897,26 @@ export function createUsageLedger(accountId, { file = usageFile(), now = Date.no
             if (entry.attempts) delete entry.attempts[id];
           }
         } else {
-          if (row.record) {
-            row.record.expired = true;
-            row.record.resolution = { kind: 'manual-unknown', at: now(), reason: note };
-          }
-          if (row.reservation) delete entry.pending[id];
-          if (entry.attempts) delete entry.attempts[id];
+          archiveUncertainRow(entry, row, { kind: 'manual-unknown', reason: note, at: now() });
+          persistStore(store);
+          return { id, action, label };
         }
         rememberRecovery(entry, { action, id, key: row.key, label, phase, at: now(), counters,
           ...(note ? { reason: note } : {}) });
         persistStore(store);
         return { id, action, label };
+      });
+    },
+    archiveUncertain(reason = '') {
+      const note = typeof reason === 'string' ? reason.trim().slice(0, 200) : '';
+      return withFileLock(file, () => {
+        const { store, entry } = forUpdate();
+        const rows = unresolvedRows(entry);
+        if (!rows.length) return { archived: 0, items: [] };
+        const at = now();
+        const items = rows.map(row => archiveUncertainRow(entry, row, { kind: 'auto-unknown', reason: note, at }));
+        persistStore(store);
+        return { archived: items.length, items };
       });
     },
   };

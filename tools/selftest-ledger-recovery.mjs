@@ -110,6 +110,41 @@ try {
     assert.equal(rawEntry(name).recoveryLog.length, 4);
   });
 
+  await test('顶号批量归档所有待确认记录，保留未知、计数和防重键但清空占用', async () => {
+    const name = 'auto-archive', ledger = createUsageLedger('account', { file: file(name), owner: owner('same') });
+    const dispatched = ledger.reserve({ diamonds: 5 }, {}, {}, { uniqueKey: 'test:auto-dispatched', details: { label: '自动归档未知' } });
+    const reserved = ledger.reserve({ stamina: 2 }, {}, {}, { uniqueKey: 'test:auto-reserved', details: { label: '自动归档预留' } });
+    const legacy = ledger.reserve({ materials: 4 }, {}, {}, { uniqueKey: 'test:auto-legacy', details: { label: '自动归档旧记录' } });
+    const orphan = ledger.reserve({ gems: 3 });
+    assert.equal(markTicketDispatching(dispatched), true);
+    assert.equal(markTicketTracked(reserved), true);
+    assert.equal(markTicketDispatching(orphan), true);
+
+    const result = ledger.archiveUncertain('账号被顶号，自动归档未知操作');
+    assert.equal(result.archived, 4);
+    assert.equal(ledger.recoveryView().total, 0);
+    assert.deepEqual(ledger.pendingCounters(), {});
+    assert.deepEqual(ledger.snapshot().counters, { diamonds: 5, stamina: 2, materials: 4, gems: 3 });
+    for (const [key, label] of [
+      ['test:auto-dispatched', '自动归档未知'],
+      ['test:auto-reserved', '自动归档预留'],
+      ['test:auto-legacy', '自动归档旧记录'],
+    ]) {
+      const record = ledger.keyRecords()[key];
+      assert.equal(record.expired, true);
+      assert.equal(record.confirmed, false);
+      assert.equal(record.resolution.kind, 'auto-unknown');
+      assert.equal(record.resolution.reason, '账号被顶号，自动归档未知操作');
+      assert.equal(record.details.label, label, '防重记录和原任务详情继续保留');
+    }
+    const raw = rawEntry(name);
+    assert.equal(raw.pending[orphan.id], undefined);
+    assert.equal(raw.recoveryLog.filter(row => row.action === 'archive').length, 4);
+    assert.equal(raw.recoveryLog.every(row => row.reason === '账号被顶号，自动归档未知操作'), true);
+    assert.equal(ledger.archiveUncertain('再次触发').archived, 0);
+    assert.equal(rawEntry(name).recoveryLog.length, 4);
+  });
+
   await test('跨日后已发送的未知阶段仍可继续核对，发送前阶段元数据不会被换日丢掉', async () => {
     const name = 'rollover', start = Date.UTC(2026, 11, 17, 15, 58);
     let clock = start;

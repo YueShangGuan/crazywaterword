@@ -1727,7 +1727,7 @@ function configRenderUsageRecovery() {
   root.append(head);
   if (recovery?.error) root.append(el('p', 'bad', '读取待确认记录失败：' + recovery.error));
   if (!items.length) return;
-  root.append(el('p', 'config-help', '这些记录尚未得到服务器确认。人工登录前已发出的请求可能没有回执，请先核对游戏内结果。归档不会把未知结果当成成功，也不会自动重发原请求；「确认未执行」会退还占用额度并允许重新规划，只有核对后确实没有发生才能选择。'));
+  root.append(el('p', 'config-help', '这些记录尚未得到服务器确认。人工登录前已发出的请求可能没有回执，请先核对游戏内结果。账号被顶号且旧任务退出后会自动归档并解除旧锁，这里仅列出尚未自动处理的记录。归档不会把未知结果当成成功，也不会自动重发原请求；「确认未执行」会退还占用额度并允许重新规划，只有核对后确实没有发生才能选择。'));
   if (running) root.append(el('p', 'bad', '挂机正在运行。请先暂停挂机并等待当前操作结束，再处理记录。'));
   for (const item of items) {
     const card = el('div', 'config-recovery-item');

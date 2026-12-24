@@ -14,6 +14,7 @@ const { saveStore, loadStore } = await import('../src/accounts.mjs');
 const { createConsole } = await import('../src/server.mjs');
 const { automationTasks } = await import('../src/automation.mjs');
 const { createUsageLedger } = await import('../src/automation-settings.mjs');
+const { markTicketDispatching, markTicketTracked } = await import('../src/usage-ledger.mjs');
 const { beginOrderMaterialSpend, pendingOrderMaterialSpends, pendingFarmMaterialSpends } = await import('../src/order-reservations.mjs');
 const { factoryProductionOperation } = await import('../src/spend-evidence.mjs');
 
@@ -67,9 +68,16 @@ GameClient.prototype.request = async function (name) {
     }
     return water();
   }
-  if (name === 'AllItemRequest') return { items: [
-    { itemId: '生鱼片', num: 9 }, { itemId: '小麦种子', num: 9 },
-  ] };
+  if (name === 'AllItemRequest') {
+    if (state.kickOnInventory > 0) {
+      state.kickOnInventory--;
+      drop(this);
+      throw new Error('账号在初始化库存读取时再次被顶号');
+    }
+    return { items: [
+      { itemId: '生鱼片', num: 9 }, { itemId: '小麦种子', num: 9 },
+    ] };
+  }
   if (name === 'EmailBoxRequest') return { total: state.mailPending == null ? 0 : 1,
     email: state.mailPending == null ? [] : [{ emailId: '1', status: state.mailPending ? 2 : 1, got: !state.mailPending }] };
   if (name === 'MyFleetsRequest') {
@@ -213,7 +221,7 @@ try {
       const records = f.makePending();
       const ledger = createUsageLedger(f.id);
       ledger.reserve({ diamonds: 4 }, {}, {}, { uniqueKey: 'unknown-before-recovery' });
-      const budget = ledger.keyRecords();
+      const counters = ledger.snapshot().counters;
       f.state.mailPending = true;
       f.state.waterGate = gate;
       f.state.events = [];
@@ -221,14 +229,89 @@ try {
       await waitFor(() => f.state.events.includes('OnWaterRequest'), '恢复后读取生产状态');
       assert.deepEqual(f.pending(), records);
       assert.equal(f.state.writes.length, 0);
+      assert.equal(ledger.recoveryView().total, 0, '自动重连前已完成顶号归档');
+      assert.equal(ledger.keyRecords()['unknown-before-recovery'].expired, true);
       gate.resolve();
       await waitFor(() => f.state.writes.length === 1 && f.session().loop.completed === 2, '同步后邮件领取并完成一轮');
       assert.equal(f.session().loginRecovery, null);
       assert.equal(f.pending().length, 0);
       assert(f.state.events.indexOf('AllItemRequest') < f.state.events.indexOf('QuickGotReadEmailRequest'));
-      assert.deepEqual(ledger.keyRecords(), budget);
-      assert.equal(ledger.pendingCounters().diamonds, 4);
+      assert.equal(ledger.keyRecords()['unknown-before-recovery'].resolution.kind, 'auto-unknown');
+      assert.equal(ledger.pendingCounters().diamonds ?? 0, 0, '自动归档解除旧操作锁');
+      assert.deepEqual(ledger.snapshot().counters, counters, '自动归档保留保守消费计数');
     } finally { gate.resolve(); await f.close(); }
+  });
+
+  await test('被顶号后等待旧任务退出自动归档待确认账本并解除旧锁', async () => {
+    const f = await fixture({ delay: 200 }), gate = deferred();
+    try {
+      await f.configure({ reconnectEnabled: false });
+      await f.api('connect', {});
+      const ledger = createUsageLedger(f.id);
+      const dispatched = ledger.reserve({ diamonds: 5 }, {}, {}, {
+        uniqueKey: 'kick-archive-dispatched', details: { label: '顶号时已发送未知' },
+      });
+      const reserved = ledger.reserve({ stamina: 2 }, {}, {}, {
+        uniqueKey: 'kick-archive-reserved', details: { label: '顶号时预留待发送' },
+      });
+      const orphan = ledger.reserve({ gems: 3 });
+      assert.equal(markTicketDispatching(dispatched), true);
+      assert.equal(markTicketTracked(reserved), true);
+      assert.equal(markTicketDispatching(orphan), true);
+      const counters = ledger.snapshot().counters;
+      f.session().queueTail = gate.promise;
+
+      drop(f.session().client);
+      await sleep(30);
+      assert.equal(ledger.recoveryView().total, 3, '旧任务尚未退出时不能提前归档');
+      assert.equal(ledger.pendingCounters().diamonds, 5);
+      gate.resolve();
+
+      await waitFor(() => ledger.recoveryView().total === 0, '顶号自动归档');
+      assert.deepEqual(ledger.pendingCounters(), {}, '所有待确认占用均已释放');
+      assert.deepEqual(ledger.snapshot().counters, counters, '自动归档不抹掉保守消费计数');
+      for (const key of ['kick-archive-dispatched', 'kick-archive-reserved']) {
+        const record = ledger.keyRecords()[key];
+        assert.equal(record.confirmed, false);
+        assert.equal(record.expired, true);
+        assert.equal(record.resolution.kind, 'auto-unknown');
+        assert.equal(record.resolution.reason, '账号被顶号，自动归档未知操作');
+      }
+      assert.equal(f.state.logins, 1, '关闭自动重连时自动归档不会额外登录');
+      assert.equal(f.session().loginRecovery.status, 'disabled');
+      assert.equal(f.session().loginBlocked, true, '自动归档不绕过顶号登录保护');
+    } finally {
+      gate.resolve();
+      await f.close();
+    }
+  });
+
+  await test('顶号归档前重启控制台，启动时补做自动归档并保留登录保护', async () => {
+    const f = await fixture({ delay: 200 });
+    try {
+      await f.api('connect', {});
+      const ledger = createUsageLedger(f.id);
+      const ticket = ledger.reserve({ diamonds: 4 }, {}, {}, {
+        uniqueKey: 'restart-kick-archive', details: { label: '顶号后重启遗留' },
+      });
+      assert.equal(markTicketDispatching(ticket), true);
+      await f.stopApp();
+      const store = loadStore(), row = store.accounts.find(account => account.id === f.id);
+      row.automation = { ...row.automation, loginBlocked: true, productionSyncRequired: true };
+      saveStore(store);
+
+      await f.launch();
+      await waitFor(() => ledger.recoveryView().total === 0, '启动补做顶号归档');
+      assert.deepEqual(ledger.pendingCounters(), {});
+      assert.equal(ledger.snapshot().counters.diamonds, 4);
+      const archived = ledger.keyRecords()['restart-kick-archive'];
+      assert.equal(archived.confirmed, false);
+      assert.equal(archived.expired, true);
+      assert.equal(archived.resolution.kind, 'auto-unknown');
+      assert.equal(f.session().loginBlocked, true, '启动归档不能解除顶号登录保护');
+      assert.equal(f.session().loginRecovery?.status, 'disabled');
+      assert.equal(f.state.logins, 1, '未开启自动重连时不额外登录');
+    } finally { await f.close(); }
   });
 
   await test('首次生产读取失败继续按重试策略恢复，成功前保留未知记录', async () => {
@@ -466,8 +549,7 @@ try {
       const ledger = createUsageLedger(f.id);
       ledger.reserve({ diamonds: 4 }, {}, {}, { uniqueKey: 'world-boss:9001:fixture',
         details: { kind: 'worldBoss', buildingId: '1远征船', active: true } });
-      const before = ledger.keyRecords();
-      f.state.kickOnFleet = 1;
+      f.state.kickOnInventory = 1;
       drop(f.session().client);
       await waitFor(() => f.state.logins === 2 && f.session().loginRecovery?.status === 'waiting', '初始化尾段顶号后继续等待');
       assert.equal(f.session().loginRecovery.attempts, 1);
@@ -476,7 +558,12 @@ try {
       await waitFor(() => f.state.logins === 3 && f.session().loginRecovery === null, '再次恢复成功');
       assert.equal(f.session().client.connected, true);
       assert.equal(f.session().loginBlocked, false);
-      assert.deepEqual(ledger.keyRecords(), before);
+      const archived = ledger.keyRecords()['world-boss:9001:fixture'];
+      assert.equal(archived.confirmed, false);
+      assert.equal(archived.expired, true);
+      assert.equal(archived.resolution.kind, 'auto-unknown');
+      assert.equal(ledger.pendingCounters().diamonds ?? 0, 0);
+      assert.equal(ledger.snapshot().counters.diamonds, 4, '连续顶号仍保留一次保守消费计数');
     } finally { await f.close(); }
   });
 
@@ -549,7 +636,6 @@ try {
       const pendingSecond = pendingFarmMaterialSpends(second.player);
       const ledger = createUsageLedger(second.id);
       ledger.reserve({ diamonds: 4 }, {}, {}, { uniqueKey: 'second-account-unknown' });
-      const budget = ledger.keyRecords();
       drop(f.session().client);
       drop(f.session(second.id).client);
       const deadline = f.session().loginRecovery.nextAttemptAt;
@@ -563,7 +649,13 @@ try {
       assert.equal(f.session(second.id).paused, true);
       assert.equal(f.session(second.id).loginRecovery.status, 'cancelled');
       assert.deepEqual(pendingFarmMaterialSpends(second.player), pendingSecond);
-      assert.deepEqual(ledger.keyRecords(), budget);
+      await waitFor(() => ledger.recoveryView().total === 0, '第二账号顶号自动归档');
+      const archived = ledger.keyRecords()['second-account-unknown'];
+      assert.equal(archived.confirmed, false);
+      assert.equal(archived.expired, true);
+      assert.equal(archived.resolution.kind, 'auto-unknown');
+      assert.equal(ledger.pendingCounters().diamonds ?? 0, 0);
+      assert.equal(ledger.snapshot().counters.diamonds, 4);
       assert.equal(f.session().client.connected, true);
     } finally {
       await f.api('accounts/remove', { id: second.id });

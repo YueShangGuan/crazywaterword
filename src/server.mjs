@@ -1794,6 +1794,24 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     session.productionSyncDrain = Promise.allSettled(oldJobs);
   }
 
+  // 顶号后旧请求不会再有回执。等旧任务退出后按「归档并解除旧锁」收尾：
+  // 保留未知结果、消费计数和防重键，只释放待确认占用与旧操作锁。
+  function archiveKickedLedger(session) {
+    try {
+      const result = usageFor(session).archiveUncertain('账号被顶号，自动归档未知操作');
+      if (!result.archived) return;
+      emit(session, 'warn', `账号被顶号，已自动归档 ${result.archived} 条待确认账本记录并解除旧操作锁；未知结果和消费计数继续保留，不重发原防重目标`,
+        { ledgerRecovery: { action: 'archive', automatic: true, count: result.archived } });
+    } catch (error) {
+      emit(session, 'error', '账号被顶号，自动归档待确认账本失败，保留原记录供人工核对：' + error.message);
+    }
+  }
+
+  function archiveAfterKickDrain(session) {
+    // 自动重连与手动连接都会等待 productionSyncDrain，因此归档会先于新登录完成。
+    session.productionSyncDrain = (session.productionSyncDrain ?? Promise.resolve()).then(() => archiveKickedLedger(session));
+  }
+
   function connectionLost(session, instance) {
     if (instance.lostHandled || instance.stopping || session.client !== instance) return;
     instance.lostHandled = true;
@@ -1807,6 +1825,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
     const loop = session.loop;
     if (kicked) {
       requireProductionSync(session);
+      archiveAfterKickDrain(session);
       blockImplicitLogin(session, policy.autoReconnect);
     }
     session.generation++;
@@ -6248,6 +6267,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             } catch (error) {
               emit(session, 'error', '启动核对账本失败，未清理任何待确认记录：' + error.message);
             }
+            // 上一次进程若在顶号与自动归档之间退出，继续按顶号规则处理遗留记录。
+            if (session.loginBlocked) archiveKickedLedger(session);
             if (session.settingsRecovery?.required || account.automation?.paused) continue;
             if (!autoStartEnabled(account) && !account.automation?.loginBlocked) continue;
             if (session.loginBlocked) {
