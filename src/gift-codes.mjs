@@ -17,6 +17,28 @@ const messages = {
 };
 const SEND_GAP_MS = 700;
 const active = new Map();
+// 服务器回包的奖励资产用内部 id 表示。展示时按配置表换成游戏内名称，未收录的 id 保留原样。
+function materialLabel(config, id) {
+  const name = config?.materialName?.(id);
+  return typeof name === 'string' && name && name !== '未知材料' ? name : id;
+}
+function rewardDetail(reply, config) {
+  const rewards = (reply.reward?.asset ?? []).map(a => materialLabel(config, a.id) + ' ×' + a.num);
+  for (const [k, label] of Object.entries({ hero: '英雄', antique: '藏品', equipIds: '装备', badge: '徽章', tickets: '券', supply: '补给' })) {
+    if (reply[k]?.length) rewards.push(label + ' ×' + reply[k].length);
+  }
+  return rewards.join('、');
+}
+// 旧记录保存的是原始资产 id；读取展示时同样转换，已显示为中文名的部分保持不变。
+function localizedGiftDetail(detail, config) {
+  if (!config || typeof detail !== 'string' || !detail) return detail;
+  return detail.split('、').map(part => {
+    const match = /^(.+?) ×(\d+)$/.exec(part);
+    if (!match) return part;
+    const label = materialLabel(config, match[1]);
+    return label === match[1] ? part : label + ' ×' + match[2];
+  }).join('、');
+}
 // 限频范围未知，所以发送跨账号串行并保持间隔；账号各自排队，某账号忙时不会挡住其他账号。
 let sendTail = Promise.resolve();
 function throughSendGate(work) {
@@ -46,9 +68,10 @@ function read(id) {
   }
   return rows;
 }
-export function giftCodeStatus(id) {
+export function giftCodeStatus(id, config) {
   const job=active.get(id);
-  return {running:!!job, rows:job?.rows??read(id)};
+  const rows=job?.rows??read(id);
+  return {running:!!job, rows: config ? rows.map(r => r.status === 'success' ? { ...r, detail: localizedGiftDetail(r.detail, config) } : r) : rows};
 }
 export function giftCodeSummary(id) {
   const {running,rows}=giftCodeStatus(id);
@@ -91,11 +114,7 @@ export function startGiftCodes(id,input,dispatch,shared={stop:''},options={}) {
           try {
             const reply=rewardData(await client.request('GotGiftCodeRequest',{giftCode:r.code},'GotRewardResponse',8000));
             if(!hasReward(reply))throw Error('未取得可核对的奖励明细');
-            const rewards=(reply.reward?.asset??[]).map(a=>a.id+' ×'+a.num);
-            for(const [k,label] of Object.entries({hero:'英雄',antique:'藏品',equipIds:'装备',badge:'徽章',tickets:'券',supply:'补给'})){
-              if(reply[k]?.length)rewards.push(label+' ×'+reply[k].length);
-            }
-            Object.assign(r,{status:'success',detail:rewards.join('、')});
+            Object.assign(r,{status:'success',detail:rewardDetail(reply,options.config)});
           }catch(error){
             const name=client.promptNames?.[error.prompt?.prompt];
             if(error.prompt && error.request==='GotGiftCodeRequest'){
@@ -122,12 +141,12 @@ export function startGiftCodes(id,input,dispatch,shared={stop:''},options={}) {
 export function startGiftCodeBatch(targets,input) {
   if(input!==null)parseCodes(input);
   const shared={stop:''};
-  return targets.map(({id,dispatch,blocked,codes:personalCodes})=>{
+  return targets.map(({id,dispatch,blocked,codes:personalCodes,config})=>{
     try {
       if(blocked)throw Error(blocked);
       const codes=personalCodes??input;
       if(typeof codes!=='string'||!codes.trim())throw Error('该账号暂无未兑换的礼包码');
-      return {id,accepted:true,done:startGiftCodes(id,codes,dispatch,shared).done};
+      return {id,accepted:true,done:startGiftCodes(id,codes,dispatch,shared,{config}).done};
     }catch(error){ return {id,accepted:false,error:error.message}; }
   });
 }

@@ -3916,7 +3916,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       }
       if (route === 'GET /api/gift-codes' || route === 'GET /api/gift-codes/export') {
         const { account } = resolve(parsed);
-        const data = giftCodeStatus(account.id);
+        const data = giftCodeStatus(account.id, loadConfigSafe());
         const status = parsed.searchParams.get('status') || 'exclude-invalid';
         if (route.endsWith('/export')) {
           const csv = giftRecordsCsv(data.rows, status);
@@ -3937,7 +3937,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         if (typeof payload.code !== 'string' || !payload.code || payload.code.length > 128 || /[\s,，;；]/u.test(payload.code)) throw Error('请选择一条礼包码记录');
         const { account } = resolve(parsed), target = giftCodeTarget(account);
         if (target.blocked) throw Error(target.blocked);
-        const job = startGiftCodes(account.id, payload.code, target.dispatch, { stop: '' }, { retry: true });
+        const job = startGiftCodes(account.id, payload.code, target.dispatch, { stop: '' }, { retry: true, config: loadConfigSafe() });
         job.done.catch(() => emit(target.session, 'error', '礼包兑换中断，请核对游戏内奖励'));
         json({ accepted: true });
         return;
@@ -6213,7 +6213,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
 
   function giftCodeTarget(account) {
     const id = account.id, session = sessionFor(id), generation = session.generation;
-    return { id, session, title: describeAccount(account).title, blocked: session.paused ? '账号已暂停托管' : '', dispatch: (action, { shouldStart } = {}) => {
+    return { id, session, title: describeAccount(account).title, config: loadConfigSafe(), blocked: session.paused ? '账号已暂停托管' : '', dispatch: (action, { shouldStart } = {}) => {
       const latest = loadStore().accounts.find(item => item.id === id);
       if (!latest || session.generation !== generation || session.paused) throw Error('原账号连接已变化');
       return progressionJob(session, latest, 'gift-code-redeem', null, action, { shouldStart });

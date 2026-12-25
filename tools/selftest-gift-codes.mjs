@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';
 process.env.CW_DATA_DIR=fs.mkdtempSync(path.join(os.tmpdir(),'cw-gift-codes-'));
+process.env.CW_CONFIG_PACK=path.join(process.env.CW_DATA_DIR,'config.json');
+fs.writeFileSync(process.env.CW_CONFIG_PACK,JSON.stringify([
+  [1,'ResourceCfg',{data:[{id:'RUBY',show_name:'钻石'},{id:'GOLD',show_name:'金币'}]}],
+  [2,'ItemCfg',{data:[{id:'加速器',show_name:'加速器'},{id:'精铁',show_name:'精铁'}]}],
+]));
 const {startGiftCodes,startGiftCodeBatch,giftCodeStatus,giftCodeSummary}=await import('../src/gift-codes.mjs');
 const {initialGiftCodeCatalog}=await import('../src/gift-code-catalog.mjs');
 const {loadProtocol}=await import('../src/proto.mjs');
@@ -26,6 +31,20 @@ const file=path.join(process.env.CW_DATA_DIR,'gift-codes-a.json');
 const rows=JSON.parse(fs.readFileSync(file));rows.push({code:'中断',status:'sending'},{code:'未发送',status:'queued'});fs.writeFileSync(file,JSON.stringify(rows));
 assert.deepEqual(giftCodeStatus('a').rows.slice(-2).map(r=>r.status),['unknown','skipped']);
 assert.throws(()=>startGiftCodes('b',' ',send));
+
+// 资产 id 按配置表展示名输出，旧记录在读取时转换，未收录 id 和中文标签保持原样。
+const nameCfg={materialName:id=>({RUBY:'钻石',GOLD:'金币'}[id]??'未知材料')};
+const named=startGiftCodes('n','命名',fn=>fn({promptNames:p.Prompt,async request(name,body,response){
+  assert.equal(name,'GotGiftCodeRequest');assert.equal(response,'GotRewardResponse');
+  return p[response].decode(p[response].encode({reward:{asset:[{id:'RUBY',num:200},{id:'GOLD',num:200000},{id:'加速器',num:500},{id:'FUTURE_COIN',num:3}]}}).finish());
+}}),{stop:''},{config:{materialName:id=>({RUBY:'钻石',GOLD:'金币',加速器:'加速器'}[id]??'未知材料')}});
+await named.done;
+assert.equal(giftCodeStatus('n').rows[0].detail,'钻石 ×200、金币 ×200000、加速器 ×500、FUTURE_COIN ×3');
+const legacy=JSON.parse(fs.readFileSync(file));
+legacy.push({code:'旧记录',status:'success',detail:'RUBY ×200、GOLD ×200000、加速器 ×500、FUTURE_COIN ×3、英雄 ×1'});
+fs.writeFileSync(file,JSON.stringify(legacy));
+assert.equal(giftCodeStatus('a',nameCfg).rows.at(-1).detail,'钻石 ×200、金币 ×200000、加速器 ×500、FUTURE_COIN ×3、英雄 ×1');
+assert.equal(giftCodeStatus('a').rows.at(-1).detail,'RUBY ×200、GOLD ×200000、加速器 ×500、FUTURE_COIN ×3、英雄 ×1');
 
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const statuses=id=>giftCodeStatus(id).rows.map(r=>r.status);
@@ -147,6 +166,8 @@ try {
   const done=await list();
   assert.deepEqual(done.find(a=>a.id==='h1').counts,{success:2});
   assert.equal(done.find(a=>a.id==='h1').connected,true);
+  const records=await (await fetch(root+'/api/gift-codes?account=h1&status=success&pageSize=10')).json();
+  assert.deepEqual(records.rows.map(row=>row.detail),['钻石 ×1','钻石 ×1'],'控制台兑换记录显示配置表名称');
 
   for(const [id,leave] of [
     ['h4',()=>post('/api/accounts/remove',{confirm:true,id:'h4'})],
