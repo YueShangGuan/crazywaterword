@@ -1,7 +1,7 @@
 import {recordsInWorld, checkFleetSettlement, settleFleetSnapshot} from './fleet-settlement.mjs';
 import { fleetRecordReason, reserveDispatch, dispatchReservationReason } from './fleet-availability.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { inspectHunt, pirateConfirmationStart, pirateConfirmationTimedOut, pirateTypePlan, startPirateHunt } from './pirates.mjs';
+import { inspectHunt, pirateConfirmationStart, pirateConfirmationTimedOut, pirateHuntDoneKey, pirateTypePlan, startPirateHunt } from './pirates.mjs';
 import { normalize } from './worlds.mjs';
 import { pendingPetrol } from './dispatch-preview.mjs';
 import { recoverFleetLineups, releaseRetryablePirateDispatch } from './fleet-lineups.mjs';
@@ -113,6 +113,10 @@ export async function runPirateAdvance({client,config,player,options,ledger,getS
   && (!dailyRun || ledger.snapshot().day===dailyRun.day);
  const stopLabel=dailyRun?'今日海盗自动首杀已停止，明日再试':'本次首杀推进已停止，重新开启后可继续';
  const autoState=dailyRun ? state : undefined;
+ const markHuntDone=()=>{
+  if(!dailyRun)return;
+  try{ledger.markDailyCompletion?.(pirateHuntDoneKey(world,dailyRun.day));}catch{}
+ };
  const recordType=()=>{
   if(!dailyRun)return;
   if(state.type!==active.type)state.failures=0;
@@ -313,7 +317,10 @@ export async function runPirateAdvance({client,config,player,options,ledger,getS
   });
   if(result.stop){
    state.reason=result.stop;
-   if(dailyRun && checkpoint.started && result.completed){state.halted=true;state.reason+='，'+stopLabel;}
+   if(dailyRun && result.completed){
+    if(checkpoint.started){state.halted=true;state.reason+='，'+stopLabel;}
+    else markHuntDone();
+   }
    publish();break;
   }
   publish();if(oneCheck)break;await sleep(options.checkEverySeconds*1000);
@@ -327,6 +334,7 @@ export async function runPirateAdvance({client,config,player,options,ledger,getS
   if(dailyRun && checkpoint.started && !rolledBack && JSON.stringify(progress)!==previousProgress){
    checkpoint.revision=ledger.savePirateRun({world,day:dailyRun.day,revision:checkpoint.revision,progress});
   }
+  if(dailyRun && state.halted)markHuntDone();
  }
 }
 export function createPirateAdvanceTask() {

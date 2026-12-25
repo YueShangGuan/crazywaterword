@@ -88,6 +88,7 @@ import { automationControls } from './automation-controls.mjs';
 import { activityTimeTasks, isActivityTaskAvailable, nextActivityBoundary } from './activity-availability.mjs';
 import { nextWeeklyActivityBoundary } from './weekly-activity.mjs';
 import { runWeeklyActivity } from './weekly-activity-runner.mjs';
+import { runExpeditionAutomation } from './expedition-sweep.mjs';
 
 const automationControlLabels = new Map(automationControls.map(control => [control.key, control.label]));
 const defaultSleep = (ms, signal) => pause(ms, undefined, { signal });
@@ -185,6 +186,19 @@ export async function runLoop(client, protocol, {
   const appointmentSettings = () => JSON.stringify(getSettings()?.appointments);
   const appointmentNext = () => getSettings()?.appointments?.enabled
     ? (appointmentPreference === appointmentSettings() ? appointmentAt : 0) : Infinity;
+  let expeditionAt = 0, expeditionPreference = null;
+  const expeditionSelection = () => {
+    const settings = getSettings();
+    const sweep = settings?.schedule?.expeditionSweep === true && (!isEnabled || isEnabled('expeditionSweep'));
+    const finalReward = settings?.schedule?.expeditionFinalReward === true && (!isEnabled || isEnabled('expeditionFinalReward'));
+    const leadMinutes = settings?.expedition?.sweepLeadMinutes ?? 30;
+    return { sweep, finalReward, leadMinutes, signature: JSON.stringify([sweep, finalReward, leadMinutes]) };
+  };
+  const expeditionNext = () => {
+    const selection = expeditionSelection();
+    if (!selection.sweep && !selection.finalReward) return Infinity;
+    return expeditionPreference === selection.signature ? expeditionAt * 1000 - (client.serverClockOffsetMs || 0) : 0;
+  };
   let antiqueAt = 0, lastCityWarNotes = '', lastForgeNotes = '', lastAntiqueNotes = '';
   let cityWarState = null, cityWarPreference = null, antiquePreference = null, cityFuelCeiling = null;
   // rounds <= 0 表示一直跑，靠 stop.aborted（Ctrl-C 或网页停止按钮）退出。
@@ -368,7 +382,7 @@ export async function runLoop(client, protocol, {
     rewards.syncPreference('weekSupplyFree', [settings.activityAutomation?.weekLottery, settings.activityAutomation?.weekChip, settings.activityAutomation?.weekUnique]);
   }
   const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; siliconVersion++;
-    meritCheckAt = 0;
+    meritCheckAt = 0; expeditionAt = 0; expeditionPreference = null;
     const settings = getSettings();
     syncDailyPreferences(settings);
     dispatchSettingsPending = Boolean((cityWarState && !cityWarEnabled(settings)) || watchFleetMaintenance(client).held().length);
@@ -489,6 +503,43 @@ export async function runLoop(client, protocol, {
         summary.tasks.results.push(entry);
         logReward(entry, '赛季');
       } catch (error) { phaseFailure('tasks', '赛季自动偷榜', error, 'seasonMerit'); }
+    }
+    async function checkExpedition() {
+      if (!scheduler.active() || stop.aborted || expeditionNext() > Date.now()) return;
+      const selection = expeditionSelection();
+      if (!selection.sweep && !selection.finalReward) return;
+      const signature = selection.signature;
+      expeditionPreference = signature;
+      let nextAt = Math.floor((Date.now() + (client.serverClockOffsetMs || 0)) / 1000) + 60;
+      try {
+        const result = await runExpeditionAutomation(client, protocol, config, player, {
+          getSettings, ledger: usageLedger,
+          enabled: () => !stop.aborted && runtimeActive() && client.connected !== false && expeditionSelection().signature === signature,
+          onEntry: entry => {
+            summary.tasks.results.push(entry);
+            if (!entry.skipped && !entry.pending) summary.tasks.planned++;
+            stepLog('tasks')({ ...entry, category: '远征', taskKey: entry.taskKey, title: entry.title });
+          },
+        });
+        if (result?.nextCheckAt != null) nextAt = result.nextCheckAt;
+        if (expeditionPreference === signature && result?.observations) {
+          for (const [key, observation] of Object.entries(result.observations)) {
+            if (!observation?.text) continue;
+            if (key === 'expeditionSweep' && !selection.sweep) continue;
+            if (key === 'expeditionFinalReward' && !selection.finalReward) continue;
+            rewards?.observe(key, observation.text, observation.state);
+          }
+          if (result.nextCheckAt != null) {
+            if (selection.sweep) rewards?.expect('expeditionSweep', nextAt);
+            if (selection.finalReward) rewards?.expect('expeditionFinalReward', nextAt);
+          }
+        }
+      } catch (error) {
+        if (!stop.aborted) phaseFailure('tasks', '远征检查', error,
+          selection.finalReward && !selection.sweep ? 'expeditionFinalReward' : 'expeditionSweep');
+      } finally {
+        if (expeditionPreference === signature) expeditionAt = Math.max(1, nextAt);
+      }
     }
     const reportTrial = (key, raids, entry, raidId) => {
       const taskKey = key + ':' + raidId;
@@ -1236,7 +1287,8 @@ export async function runLoop(client, protocol, {
         const activityServices = { armsRaceRewards:militaryRewards, riverScore:riverActivity, riverPass:riverActivity, edictPass:edictPassActivity, seasonChest:openSeasonChests,
           riverHelp:riverActivity, compassDaily:compassActivity, compassAdGift:compassActivity, compassSpin:compassActivity, compassReward:compassActivity,
           doubleDanSign:doubleDanActivity, doubleDanActive:doubleDanActivity, doubleDanDeal:doubleDanActivity, doubleDanKoi:doubleDanActivity,
-          doubleDanParty:doubleDanActivity, doubleDanPartyPass:doubleDanActivity, doubleDanWish:doubleDanActivity, doubleDanPlant:doubleDanActivity,
+          doubleDanParty:doubleDanActivity, doubleDanPartyPass:doubleDanActivity, doubleDanWish:doubleDanActivity,
+          doubleDanMakeWish:doubleDanActivity, doubleDanPlant:doubleDanActivity,
           merchantTrade:merchantActivity, merchantRewards:merchantActivity, beautyVotes:beautyActivity, beautyGift:beautyActivity };
         for (const [key,service] of Object.entries(activityServices)) {
           yield;
@@ -1616,11 +1668,13 @@ export async function runLoop(client, protocol, {
       yield;
       await checkExtended();
       yield;
+      await checkExpedition();
+      yield;
       await checkDispatch();
       if (sweepAfterDispatch) await checkPirateSweeps();
     }
     await scheduler.runSteps(mainSteps(), {
-      nextAt: () => Math.min(guildShipNext(), merchantNext(), extendedNext(), mainScanNext(), worldOnlineNext(), onlineGiftNext(), meritNext(), homelandNext()),
+      nextAt: () => Math.min(guildShipNext(), merchantNext(), extendedNext(), mainScanNext(), worldOnlineNext(), onlineGiftNext(), meritNext(), expeditionNext(), homelandNext()),
       runPending: async () => {
         await checkGuildShip();
         // 海商王有独立的到秒监控；主轮再长，到期也必须在这里接续，不能等到活动段或轮间。
@@ -1628,6 +1682,7 @@ export async function runLoop(client, protocol, {
         // 主轮步骤可能持续很久；联盟、工事和超凡英雄检查同样按到期时间在主轮间接续。
         await checkExtended();
         await checkMeritDue();
+        await checkExpedition();
         if (mainScanNext() <= Date.now()) await checkDispatch();
         await checkWorldOnline();
         await checkOnlineGift();
@@ -1654,7 +1709,7 @@ export async function runLoop(client, protocol, {
             weeklyDeadline ? weeklyDeadline * 1000 - (client.serverClockOffsetMs || 0) : Infinity);
           const activityAt = activityVersion !== roundActivityVersion ? 0
             : nextActivityBoundary(client, activityConfigured, roundStartedMs);
-          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineGiftNext(), meritNext(), homelandNext(),
+          const wakeAt = Math.min(nextRound, activityAt, weeklyAt, factorySchedule.nextAt(), dispatchNext(), guildShipNext(), extendedNext(), merchantNext(), appointmentNext(), worldOnlineNext(), onlineGiftNext(), meritNext(), expeditionNext(), homelandNext(),
             isEnabled && enabled('upgrade') ? upgradeAt : Infinity,
             antiqueEnabled(getSettings()) ? antiqueAt : Infinity, nextAfkCheck());
           if (wakeAt > Date.now()) await scheduler.waitUntil(wakeAt);
@@ -1669,6 +1724,7 @@ export async function runLoop(client, protocol, {
           await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
           await scheduler.runDue('onlineGiftRewards', onlineGiftNext, checkOnlineGift);
           await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
+          await scheduler.runDue('expeditionSweep', expeditionNext, checkExpedition);
           await scheduler.runDue('homeland', homelandNext, checkHomeland);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();
           if (factorySchedule.due() || checkUpgrade) {

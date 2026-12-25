@@ -918,6 +918,7 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 .activity-controls { grid-column:2; grid-row:1 / span 2; display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:12px }
 .activity-auto { display:flex; gap:8px; align-items:center; cursor:pointer; font-weight:400; white-space:nowrap }
 .activity-auto input[type=number] { width:72px }
+.activity-auto select { min-width:108px }
 .activity-settings,.merchant-field-list { display:grid; gap:12px }
 .merchant-presets { container-type:inline-size; min-width:0; margin:0; padding:0 0 12px; border:0; border-bottom:1px solid var(--border) }
 .merchant-presets legend { padding:0; font-weight:600 }

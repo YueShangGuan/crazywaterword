@@ -449,6 +449,36 @@ try {
       session.paused = false;
     }
   });
+
+  await test('圣诞星愿许愿目标按账号保存、校验并清除待检查时间', async () => {
+    const account = 'activity-default', session = app.sessions.get(account);
+    const previousClient = session.client;
+    const client = new EventEmitter();
+    Object.assign(client, { connected: false, stop() {}, request() { throw Error('设置操作不可发送游戏请求'); } });
+    session.client = client;
+    const schedule = rewardSchedule(client);
+    schedule.defer('doubleDanMakeWish', schedule.now() + 3600);
+    try {
+      const before = ok(await api('activities/catalog', null, account));
+      assert.equal(before.doubleDanWishTarget, 'none');
+      const invalid = await api('loop/double-dan-wish-target', { doubleDanWishTarget: '999' }, account);
+      assert.equal(invalid.status, 400);
+      assert.equal(schedule.due('doubleDanMakeWish'), false, '非法目标不清除待检查时间');
+      const saved = ok(await api('loop/double-dan-wish-target', { doubleDanWishTarget: '20' }, account));
+      assert.equal(saved.doubleDanWishTarget, '20');
+      assert.equal(schedule.due('doubleDanMakeWish'), true, '目标变化后立即允许重新检查');
+      assert.equal(session.preferences.schedule.doubleDanMakeWish, true);
+      assert.equal(session.loop.tasks.doubleDanMakeWish, true);
+      assert.equal(ok(await api('activities/catalog', null, account)).doubleDanWishTarget, '20');
+      assert.equal(ok(await api('activities/catalog', null, 'event-b')).doubleDanWishTarget, 'none', '账号之间互不影响');
+      const none = ok(await api('loop/double-dan-wish-target', { doubleDanWishTarget: 'none' }, account));
+      assert.equal(none.doubleDanWishTarget, 'none');
+      assert.equal(session.preferences.schedule.doubleDanMakeWish, false);
+      assert.equal(session.loop.tasks.doubleDanMakeWish, false);
+    } finally {
+      session.client = previousClient;
+    }
+  });
   console.log('活动下线HTTP专项 ' + passed + '/' + passed + ' 通过');
 } finally {
   await app.close();

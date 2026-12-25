@@ -4,6 +4,7 @@
 import { exactAutomationId } from './automation-policy.mjs';
 import { iconEntry } from './art.mjs';
 import { attrTables, bestRating, computeAttrs, computeBase, enhanceNames, RATING_LETTERS } from './item-attrs.mjs';
+import { attributeNotes } from './attr-notes.mjs';
 import { syncItems } from './item-store.mjs';
 import { uidText, wireUid } from './hero-equipment.mjs';
 
@@ -13,6 +14,7 @@ const rows = (config, table) => config?.tables?.[table]?.data ?? [];
 export function createGameItems(client, { config, accountId = '' } = {}) {
   const tables = attrTables(config);
   const names = enhanceNames(client.protocol);
+  const attrNotes = attributeNotes(config);
   const equips = new Map(rows(config, 'EquipCfg').map(row => [row.id, row]));
   const equipAttr = new Map(rows(config, 'EquipAttrCfg').map(row => [row.id + '|' + String(row.star), row]));
   const badges = new Map(rows(config, 'HeroBadgeCfg').map(row => [row.id, row]));
@@ -104,7 +106,7 @@ export function createGameItems(client, { config, accountId = '' } = {}) {
       row.firstSeen = 0;
     }
     if (accountId) syncItems(accountId, list);
-    return { rows: list, materials: state.counts, hint: '' };
+    return { rows: list, materials: state.counts, hint: '', attrNotes };
   }
 
   async function materials(current) {

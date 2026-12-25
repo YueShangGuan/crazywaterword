@@ -3,7 +3,7 @@ import {exactAutomationId} from './automation-policy.mjs';
 import {loadProtocol} from './proto.mjs';
 import { seasonRows } from './season-config.mjs';
 import { recordsInWorld } from './fleet-settlement.mjs';
-import { pirateConfirmationStart, pirateConfirmationTimedOut, pirateHuntEnabled } from './pirates.mjs';
+import { pirateConfirmationStart, pirateConfirmationTimedOut, pirateHuntDayFinished, pirateHuntEnabled } from './pirates.mjs';
 const rows=(c,n)=>c?.tables?.[n]?.data??[];
 const valid=n=>Number.isSafeInteger(n)&&n>=0;
 const now=c=>Math.floor((Date.now()+(c.serverClockOffsetMs||0))/1000);
@@ -83,6 +83,9 @@ export async function readPirateSweeps(client,config,player,settings,usage={}){
  const reserved=fixed.reduce((sum,row)=>sum+row.times-row.used,0);
  const remaining=state.allocations.filter(row=>row.times===-1).sort((a,b)=>a.used-b.used||a.type-b.type);
  if(state.allocations.length&&!fixed.length&&!remaining.length)return {...state,quotaComplete:true,reason:'今日所选海盗的扫荡次数已完成'};
+ // 同时开启自动首杀时，必须等今天首杀整轮彻底结束才开始任何免费扫荡。
+ if(pirateHuntEnabled(settings)&&!pirateHuntDayFinished(usage,world))
+  return {...state,pending:true,reason:'等待今日海盗首杀全部结束后再开始扫荡'};
  // 暂缺地图目标时保留该类固定次数，只有超出预留的次数才能用于其余目标。
  const eligible=state.left>reserved ? [...fixed,...remaining] : fixed;
  const next=eligible.find(row=>row.target);

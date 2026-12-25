@@ -3,7 +3,8 @@
 export const DOUBLE_DAN_TYPE = '双旦活动';
 
 export const doubleDanTaskKeys = Object.freeze([
-  'doubleDanSign', 'doubleDanActive', 'doubleDanDeal', 'doubleDanKoi', 'doubleDanParty', 'doubleDanPartyPass', 'doubleDanWish', 'doubleDanPlant',
+  'doubleDanSign', 'doubleDanActive', 'doubleDanDeal', 'doubleDanKoi', 'doubleDanParty', 'doubleDanPartyPass', 'doubleDanWish',
+  'doubleDanMakeWish', 'doubleDanPlant',
 ]);
 
 // 「圣诞狂欢·种袜得礼」是 limitTimeItem 的活动作物，不是 SubActivityType。
@@ -20,6 +21,7 @@ export const doubleDanTaskAlternatives = Object.freeze({
   doubleDanParty: [[31]],
   doubleDanPartyPass: [[31]],
   doubleDanWish: [[10]],
+  doubleDanMakeWish: [[19]],
 });
 
 export const doubleDanTaskLabels = Object.freeze({
@@ -30,5 +32,20 @@ export const doubleDanTaskLabels = Object.freeze({
   doubleDanParty: '双旦圣诞派对奖励',
   doubleDanPartyPass: '双旦圣诞派对战令奖励',
   doubleDanWish: '双旦圣诞星愿每日礼包',
+  doubleDanMakeWish: '双旦圣诞星愿自动许愿',
   doubleDanPlant: '双旦圣诞袜自动种植',
 });
+
+// 圣诞星愿许愿券的自动使用策略；排行目标与 ActivityRank 的 AR_DAILY_CAKE 名次对应。
+export const doubleDanWishTargetLabels = Object.freeze({
+  none: '不许愿',
+  all: '全部使用',
+  1: '排名第一',
+  2: '排名前2',
+  3: '排名前3',
+  10: '排名前10',
+  20: '排名前20',
+  50: '排名前50',
+  100: '排名前100',
+});
+export const doubleDanWishTargets = Object.freeze(['none', 'all', '1', '2', '3', '10', '20', '50', '100']);

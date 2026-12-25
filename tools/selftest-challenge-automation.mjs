@@ -506,26 +506,44 @@ try {
     await round();
     assert.deepEqual(f.client.writes.map(write => write.body.uid), [202]);
   });
-  await test('同开首杀与扫荡时先挑战，战果延迟或重新启动时保留次数，舰队忙时直接扫荡', async () => {
-    for (const mode of ['win', 'wait', 'busy', 'lose']) {
+  await test('同开首杀与扫荡时等今日首杀整轮结束，才按最终首杀记录扫荡', async () => {
+    const setup = mode => {
       const f = pirateAdvanceFixture({ mode }), l = ledger();
       enablePirateHuntAndSweeps(f, 1);
       f.state.level = 1;
       f.config.tables['1_SeasonTaskCfg'].data[0].maxPirateLevel = 2;
-      if (mode === 'busy') f.fleet.state = 2;
-      const round = () => runLoop(f.client, protocol, { config: f.config, player: f.player, rounds: 1,
-        allowMutate: true, getSettings: () => f.settings, isEnabled: key => key === 'pirate', usageLedger: l });
-      await round();
-      if (mode === 'wait') {
-        await round();
-        assert.deepEqual(f.client.writes.map(w => w.name), ['ChallengePirateRequest']);
-        f.state.level = 2;
-        await round();
-      }
-      const cleared = mode === 'busy' || mode === 'lose' ? 201 : 202;
-      const expected = mode === 'busy' ? [] : [['ChallengePirateRequest', 202]];
-      expected.push(['PirateSweepRequest', cleared], ['PirateSweepRequest', cleared]);
-      assert.deepEqual(f.client.writes.map(w => [w.name, w.body.uid]), expected, mode);
+      return { f, l };
+    };
+    const round = (f, l, challengeRun) => runLoop(f.client, protocol, { config: f.config, player: f.player, rounds: 1,
+      allowMutate: true, getSettings: () => f.settings, isEnabled: key => key === 'pirate', usageLedger: l, challengeRun });
+    {
+      const { f, l } = setup('busy');
+      f.fleet.state = 2;
+      await round(f, l);
+      assert.deepEqual(f.client.writes, [], '舰队忙、首杀尚未开始时不能抢先扫荡');
+    }
+    {
+      const { f, l } = setup('wait');
+      await round(f, l);
+      assert.deepEqual(f.client.writes.map(w => w.name), ['ChallengePirateRequest']);
+      const state = createChallengeRun();
+      await round(f, l, state);
+      assert.deepEqual(f.client.writes.map(w => w.name), ['ChallengePirateRequest'], '重启后首杀在途仍继续等待');
+      assert.equal(Boolean(state.pirate.state.halted), false);
+    }
+    {
+      const { f, l } = setup('lose');
+      await round(f, l);
+      assert.deepEqual(f.client.writes.map(w => [w.name, w.body.uid]),
+        [['ChallengePirateRequest', 202], ['PirateSweepRequest', 201], ['PirateSweepRequest', 201]]);
+    }
+    {
+      const { f, l } = setup('win');
+      await round(f, l);
+      assert.deepEqual(f.client.writes.map(w => [w.name, w.body.uid]), [['ChallengePirateRequest', 202]]);
+      await round(f, l);
+      assert.deepEqual(f.client.writes.map(w => [w.name, w.body.uid]),
+        [['ChallengePirateRequest', 202], ['PirateSweepRequest', 202], ['PirateSweepRequest', 202]]);
     }
   });
   await test('首杀到顶或连败停止后，挂机仍扫荡所选种类的最高已首杀等级', async () => {
@@ -546,6 +564,23 @@ try {
       assert.deepEqual(f.client.writes.slice(battles).map(w => [w.name, w.body.uid]),
         [['PirateSweepRequest', 401], ['PirateSweepRequest', 401]]);
     }
+  });
+  await test('首杀已到顶未出征时当天仍可扫荡，赛季开放新等级后首杀仍能继续', async () => {
+    const f = pirateAdvanceFixture({ types: [1, 2, 3] }), l = ledger();
+    enablePirateHuntAndSweeps(f, 3);
+    f.state.level = 1;
+    f.state.levels = { 2: 1, 3: 1 };
+    f.config.tables['1_SeasonTaskCfg'].data[0].maxPirateLevel = 1;
+    const round = () => runLoop(f.client, protocol, { config: f.config, player: f.player, rounds: 1,
+      allowMutate: true, getSettings: () => f.settings, isEnabled: key => key === 'pirate', usageLedger: l });
+    await round();
+    assert.deepEqual(f.client.writes.map(w => [w.name, w.body.uid]),
+      [['PirateSweepRequest', 401], ['PirateSweepRequest', 401]]);
+    assert.equal(l.snapshot().counters.pirateAutoRuns1001001, undefined);
+    const before = f.client.writes.length;
+    f.config.tables['1_SeasonTaskCfg'].data[0].maxPirateLevel = 2;
+    await round();
+    assert.deepEqual(f.client.writes.slice(before).map(w => [w.name, w.body.uid]), [['ChallengePirateRequest', 202]]);
   });
   await test('海盗自动派遣进入挂机串行队列，每轮最多一次，不需手动启动', async () => {
     const f = pirateAdvanceFixture(), state = createChallengeRun(), l = ledger(), perRound = [];

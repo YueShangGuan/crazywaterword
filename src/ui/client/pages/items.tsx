@@ -689,6 +689,7 @@ function InventoryPanel({
   const api = useMemo(() => createAccountRequest(account), [account]);
   const [rows, setRows] = useState<ItemRow[]>([]);
   const [materials, setMaterials] = useState<Record<string, number>>({});
+  const [attrNotes, setAttrNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [quality, setQuality] = useState("");
@@ -717,6 +718,7 @@ function InventoryPanel({
         const parsed = parseItems(data);
         setRows(parsed.rows);
         setMaterials(parsed.materials);
+        setAttrNotes(parsed.attrNotes);
         setRendered(PAGE_SIZE);
       } catch (caught) {
         if (controller.signal.aborted) return;
@@ -972,6 +974,7 @@ function InventoryPanel({
                 <Button
                   key={name}
                   size="sm"
+                  title={attrNotes[name]}
                   aria-pressed={attr === name}
                   variant={attr === name ? "default" : "outline"}
                   onClick={() => setAttr(attr === name ? "" : name)}
@@ -1129,11 +1132,6 @@ function ItemsPage() {
     <div className={styles.page}>
       <div className={styles.tabsBar}>
         <ItemsTabs tab={tab} onChange={setTab} />
-        {tab === "supply" && (
-          <span className="text-sm text-muted-foreground">
-            每个补给由 3 或 4 格组成，造型固定、不能旋转；同造型可能有不同属性。
-          </span>
-        )}
       </div>
       <div
         role="tabpanel"

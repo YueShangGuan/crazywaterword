@@ -34,6 +34,11 @@ const config = {
       { id: '最终法强', enhanceAttr: 'attriGain_abilityPower_extra', name: '额外技能强度', type: '数值' },
       { id: '攻击百分比', enhanceAttr: 'attriGain_attackDamage_ratio', name: '攻击', type: '百分比' },
     ] },
+    BattleAttrOverviewCfg: { data: [
+      { id: '攻击', name: '攻击', note: '提高普攻造成的伤害' },
+      { id: '威仪', name: '威慑',
+        note: '与玩家战斗时，受到此属性低于自身的英雄造成的伤害降低，在敌人此属性为0时达到最大值{1}' },
+    ] },
     HeroCfg: { data: [{ id: '兰博', name: '兰博' }] },
   },
 };
@@ -109,6 +114,8 @@ const supplies = createGameSupplies(makeClient(), { config });
 const view = await supplies.read(schedule, current);
 assert.deepEqual(calls, ['SuppliesRequest', 'AllHeroRequest']);
 assert.equal(view.hint, '');
+assert.equal(view.attrNotes['攻击'], '提高普攻造成的伤害', '带出官方属性说明');
+assert.match(view.attrNotes['威慑'], /威慑÷\(威慑\+7500\)×100%/, '说明占位符换算成公式');
 assert.equal(view.rows.length, 3, '仓库和棋盘上的补给都要出现');
 
 const [dagger, grenade, earphone] = view.rows;

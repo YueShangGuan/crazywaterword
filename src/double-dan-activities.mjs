@@ -1,12 +1,12 @@
 // 2026 双旦活动的免费领取任务。只读取活动状态或领取已达标/已解锁的奖励，
 // 不进行充值、抽奖、抽卡、合并、生产这类会消耗资源的操作。
 import { automationWireId, createActionGuard, exactAutomationId } from './automation-policy.mjs';
-import { clock, dayOf, hasReward, natural, read, table, waiting } from './activity-actions.mjs';
+import { checkedAction, clock, dayOf, hasReward, itemBalance, natural, positive, read, table, waiting } from './activity-actions.mjs';
 import { claimOnce } from './extra-free-rewards.mjs';
 import { adAccess, takeAdSlot, prepareAd, coolAd, AD_PACED_REASON, AD_NOT_FINISHED_REASON, AD_PAUSED_REASON } from './ad-shop.mjs';
 import { rowsForSeason, seasonOf } from './season-config.mjs';
 import { festivalTaskWindow } from './activity-availability.mjs';
-import { DOUBLE_DAN_TYPE, STOCKING_CROP_ID, STOCKING_SEED_ID } from './double-dan-tasks.mjs';
+import { DOUBLE_DAN_TYPE, STOCKING_CROP_ID, STOCKING_SEED_ID, doubleDanWishTargetLabels, doubleDanWishTargets } from './double-dan-tasks.mjs';
 import { farmInventory } from './farm-planting.mjs';
 import { claimPass } from './seasonal-activities.mjs';
 import { normalize } from './worlds.mjs';
@@ -281,6 +281,212 @@ async function claimWish(client, config, row, ctx) {
   return wait(ctx, blocked || (failed ? '圣诞星愿每日礼包领取记录待确认' : '圣诞星愿每日礼包领取结果待确认'));
 }
 
+// 圣诞星愿（CAKE_LOTTERY 19）：每天 23 点结算排行榜，23–24 点的许愿计为次日分数，因此不在此区间用券。
+const CAKE_ACTIVITY_TYPE = 19;
+const CAKE_RANK_TYPE = 4; // ActivityRankType.AR_DAILY_CAKE
+const CAKE_BATCHES = [50, 10, 1]; // 客户端 SpinCakeLotteryPanel 的批量档位
+
+function cakeRankSettlementBlocked(client) {
+  const seconds = ((clock(client) + 28800) % 86400 + 86400) % 86400;
+  return seconds >= 23 * 3600;
+}
+
+function cakeWishTarget(ctx) {
+  const settings = typeof ctx.settings === 'function' ? ctx.settings() : ctx.settings;
+  const value = settings?.eventActions?.doubleDanWishTarget;
+  return doubleDanWishTargets.includes(value) ? value : 'none';
+}
+
+function cakeRankResult(state) {
+  const rank = Number(state?.myItem?.rank), score = Number(state?.myItem?.score);
+  return { rank: positive(rank) ? rank : null, score: natural(score) ? score : null };
+}
+
+async function readCakeRank(client, id) {
+  return cakeRankResult(await read(client, 'ActivityRank', {
+    activityId: automationWireId(id), type: CAKE_RANK_TYPE, page: 1,
+  }));
+}
+
+async function safeCakeRank(client, id) {
+  try { return await readCakeRank(client, id); }
+  catch (error) { return { rank: null, score: null, error: error.message }; }
+}
+
+function cakeRankText(info) {
+  if (!info) return '当前排名未知';
+  if (info.error) return '当前排名读取失败（' + info.error + '）';
+  if (!info.rank) return '当前未上榜';
+  return '当前排名第 ' + info.rank + ' 名' + (info.score !== null ? '（积分 ' + info.score + '）' : '');
+}
+
+// 与客户端一致：最后一层为自选大奖，SpinCakeLotteryRequest.selectedReward 用该层配置 id 映射奖励库 rewardId。
+// 奖励库按赛季 <= 当前赛季开放（不是整组替换）；selectCount>0 的奖励达到已选次数后不再选择。
+function cakeChoice(config, player, detail) {
+  const rows = table(config, 'YuanDanCakeLotteryCfg');
+  const choiceRow = [...rows].reverse().find(row => positive(Number(row?.choiceRewardId))
+    && !(Array.isArray(row.fixedReward) && row.fixedReward.length));
+  if (!choiceRow) return null;
+  const rowId = Number(choiceRow.id), libId = Number(choiceRow.choiceRewardId);
+  if (!positive(rowId)) return null;
+  const season = seasonOf(player);
+  const used = detail?.selectUsed && typeof detail.selectUsed === 'object' ? detail.selectUsed : {};
+  const reward = table(config, 'YuanDanSelectRewardLibCfg').find(row => Number(row?.libId) === libId
+    && Number.isSafeInteger(Number(row?.season)) && Number(row.season) <= season
+    && positive(Number(row?.rewardId))
+    && (!positive(Number(row?.selectCount)) || Number(used[row.rewardId] ?? 0) < Number(row.selectCount)));
+  if (!reward) return null;
+  return { rowId, libId, rewardId: Number(reward.rewardId) };
+}
+
+function validCakeReply(reply, before, num) {
+  return Boolean(reply)
+    && natural(reply.score) && natural(reply.times) && natural(reply.layer) && natural(reply.topTimes)
+    && positive(reply.actualNum) && reply.actualNum <= num
+    && reply.times === before.times + reply.actualNum
+    && reply.score >= before.score
+    && Array.isArray(reply.rewardIds) && reply.rewardIds.length === reply.actualNum;
+}
+
+function applyCakeReply(detail, reply, choice) {
+  detail.cakeScore = reply.score;
+  detail.times = reply.times;
+  detail.layer = reply.layer;
+  detail.topTimes = reply.topTimes;
+  if (!detail.selectUsed || typeof detail.selectUsed !== 'object') detail.selectUsed = {};
+  const hits = reply.rewardIds.filter(id => Number(id) === choice.rowId).length;
+  if (hits) detail.selectUsed[choice.rewardId] = Number(detail.selectUsed[choice.rewardId] ?? 0) + hits;
+}
+
+async function drawCake(client, ctx, { id, today, detail, choice, num, allowed, label }) {
+  const before = { times: detail.times, score: detail.cakeScore };
+  const entries = [];
+  const body = { activityId: automationWireId(id), selectedReward: { [choice.rowId]: choice.rewardId }, num };
+  await checkedAction({ ...ctx, report: entry => { entries.push(entry); ctx.report(entry); } }, {
+    scope: 'double-dan-cake:' + id + ':' + today,
+    before,
+    expected: { request: 'SpinCakeLotteryRequest', num, from: before.times, times: before.times + num },
+    label,
+    allowed,
+    send: async () => {
+      const reply = await client.request('SpinCakeLotteryRequest', body, 'SpinCakeLotteryResponse');
+      if (validCakeReply(reply, before, num)) applyCakeReply(detail, reply, choice);
+      return reply;
+    },
+    inspect: async () => ({ times: detail.times }),
+    matches: (expected, after) => natural(after?.times) && after.times > expected.from,
+    accept: reply => {
+      if (reply && reply.actualNum === 0 && reply.times === before.times) {
+        throw Object.assign(new Error('服务端未消耗礼券'), { released: true });
+      }
+      return validCakeReply(reply, before, num);
+    },
+  });
+  return entries.some(entry => entry.ok === true && entry.status === 'confirmed');
+}
+
+async function makeCakeWish(client, config, row, ctx) {
+  const now = clock(client), today = dayOf(now), id = exactAutomationId(row.activityId);
+  const target = cakeWishTarget(ctx);
+  const sub = openSub(row, CAKE_ACTIVITY_TYPE, now);
+  if (!sub) return wait(ctx, '圣诞星愿当前未开放');
+  if (target === 'none') return wait(ctx, '已选择不许愿，不参与自动许愿');
+  if (cakeRankSettlementBlocked(client)) {
+    deferNextDay(ctx, row, sub);
+    const rank = await safeCakeRank(client, id);
+    return wait(ctx, '23:00–24:00 排行榜结算，不使用许愿券，' + cakeRankText(rank));
+  }
+  const initial = sub.cakeDetail;
+  if (!initial || !natural(initial.times) || !natural(initial.cakeScore)) return wait(ctx, '圣诞星愿许愿状态未同步');
+  const cost = normalize(initial.cost);
+  const costId = typeof cost?.id === 'string' ? cost.id : '';
+  const costNum = Number(cost?.num);
+  if (!costId || !positive(costNum)) return wait(ctx, '星愿礼券消耗未同步');
+  const allowed = () => ctx.enabled() && dayOf(clock(client)) === today
+    && !cakeRankSettlementBlocked(client)
+    && Boolean(openSub(freshRow(client, row), CAKE_ACTIVITY_TYPE, clock(client)));
+  const liveDetail = () => openSub(freshRow(client, row), CAKE_ACTIVITY_TYPE, clock(client))?.cakeDetail ?? null;
+  let acted = false;
+  if (target === 'all') {
+    let used = 0, reason = '';
+    for (let guard = 0; guard < 10000; guard++) {
+      if (!allowed()) {
+        if (ctx.enabled() && cakeRankSettlementBlocked(client)) deferNextDay(ctx, row, sub);
+        reason = '开关或活动时间已变化';
+        break;
+      }
+      const detail = liveDetail();
+      if (!detail) { reason = '圣诞星愿当前未开放'; break; }
+      const choice = cakeChoice(config, ctx.player, detail);
+      if (!choice) { reason = '没有可选的星愿自选大奖'; break; }
+      let stock;
+      try { stock = await itemBalance(client, costId); }
+      catch (error) { reason = '许愿券库存读取失败：' + error.message; break; }
+      const draws = Math.floor(stock / costNum);
+      if (draws < 1) { reason = '没有可用的许愿券'; break; }
+      const num = CAKE_BATCHES.find(batch => batch <= draws);
+      const beforeTimes = detail.times;
+      const progressed = await drawCake(client, ctx, { id, today, detail, choice, num, allowed,
+        label: ctx.label + ' · 许愿 ' + num + ' 次' });
+      if (!progressed) return;
+      used += Math.max(0, (liveDetail()?.times ?? detail.times) - beforeTimes);
+      acted = true;
+    }
+    const rank = await safeCakeRank(client, id);
+    if (acted) {
+      if (reason && reason !== '没有可用的许愿券') return wait(ctx, reason + '，' + cakeRankText(rank));
+      ctx.report({ label: ctx.label, ok: true, status: 'confirmed',
+        reason: '已使用全部许愿券（共 ' + used + ' 张），' + cakeRankText(rank) });
+      return true;
+    }
+    return wait(ctx, (reason || '没有可用的许愿券') + '，' + cakeRankText(rank));
+  }
+  const targetRank = Number(target);
+  let reached = false, lastRank = null, stopReason = '';
+  for (let guard = 0; guard < 100000; guard++) {
+    if (!allowed()) {
+      if (ctx.enabled() && cakeRankSettlementBlocked(client)) deferNextDay(ctx, row, sub);
+      stopReason = ctx.enabled() && cakeRankSettlementBlocked(client)
+        ? '23:00–24:00 排行榜结算，不使用许愿券' : '开关或活动时间已变化';
+      break;
+    }
+    let rankInfo;
+    try {
+      rankInfo = await readCakeRank(client, id);
+      lastRank = rankInfo;
+    } catch (error) {
+      stopReason = '排行榜读取失败：' + error.message + '，' + (lastRank ? cakeRankText(lastRank) : '当前排名未知');
+      break;
+    }
+    if (rankInfo.rank !== null && rankInfo.rank <= targetRank) { reached = true; break; }
+    const detail = liveDetail();
+    if (!detail) { stopReason = '圣诞星愿当前未开放'; break; }
+    const choice = cakeChoice(config, ctx.player, detail);
+    if (!choice) { stopReason = '没有可选的星愿自选大奖'; break; }
+    let stock;
+    try { stock = await itemBalance(client, costId); }
+    catch (error) { stopReason = '许愿券库存读取失败：' + error.message; break; }
+    if (Math.floor(stock / costNum) < 1) { stopReason = '没有可用的许愿券'; break; }
+    const progressed = await drawCake(client, ctx, { id, today, detail, choice, num: 1, allowed,
+      label: ctx.label + ' · ' + cakeRankText(rankInfo) + '，许愿一次' });
+    if (!progressed) return;
+    acted = true;
+  }
+  if (reached) {
+    deferNextDay(ctx, row, sub);
+    const rankText = cakeRankText(lastRank);
+    if (!acted) return wait(ctx, rankText + '，已达到' + doubleDanWishTargetLabels[target] + '目标');
+    ctx.report({ label: ctx.label, ok: true, status: 'confirmed',
+      reason: '已达到' + doubleDanWishTargetLabels[target] + '目标，' + rankText });
+    return true;
+  }
+  if (!stopReason) stopReason = acted ? '本轮许愿已完成' : '没有可用的许愿券';
+  if (stopReason.startsWith('排行榜读取失败')) return wait(ctx, stopReason);
+  let rankInfo = lastRank;
+  if (!rankInfo || stopReason.startsWith('23:00')) rankInfo = await safeCakeRank(client, id);
+  return wait(ctx, stopReason + '，' + cakeRankText(rankInfo));
+}
+
 async function claimKoi(client, config, row, ctx) {
   const now = clock(client), sub = openSub(row, 20, now);
   if (!sub) return wait(ctx, '天选锦鲤当前未开放');
@@ -523,6 +729,7 @@ export async function doubleDanActivity(client, config, ctx) {
     case 'doubleDanParty': return claimParty(client, config, event, ctx);
     case 'doubleDanPartyPass': return claimPartyPass(client, config, event, ctx);
     case 'doubleDanWish': return claimWish(client, config, event, ctx);
+    case 'doubleDanMakeWish': return makeCakeWish(client, config, event, ctx);
     case 'doubleDanPlant': return plantStocking(client, config, event, ctx);
     default: return waiting(ctx, '未知的双旦活动操作');
   }
@@ -584,6 +791,15 @@ export async function doubleDanStatus(client, config, row, player) {
     const free = tickets.find(ticket => Number(ticket.source) === 1);
     lines.push(free ? '今日号码：' + free.number + '（免费）' : '今日号码：尚未领取');
     if (!free && !(natural(koi.drawTime) && koi.drawTime > 0 && now >= koi.drawTime)) ready = true;
+  }
+  const cake = openSub(row, CAKE_ACTIVITY_TYPE, now)?.cakeDetail;
+  if (cake) {
+    const times = natural(cake.times) ? cake.times : null;
+    const score = natural(cake.cakeScore) ? cake.cakeScore : null;
+    const layer = natural(cake.layer) ? cake.layer : null;
+    lines.push('圣诞星愿许愿：' + (times === null ? '次数待同步' : '今日已许愿 ' + times + ' 次')
+      + ' · ' + (score === null ? '积分待同步' : '积分 ' + score)
+      + (layer === null ? '' : ' · 第 ' + layer + ' 层'));
   }
   const partySub = openSub(row, 31, now);
   if (partySub) {

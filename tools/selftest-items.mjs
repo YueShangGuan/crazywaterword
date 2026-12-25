@@ -43,6 +43,11 @@ const config = {
       { id: '攻击百分比', enhanceAttr: 'attriGain_attackDamage_ratio', name: '攻击', type: '百分比' },
       { id: '命中百分比', enhanceAttr: 'attriGain_hitChance_ratio', name: '命中', type: '百分比' },
     ] },
+    BattleAttrOverviewCfg: { data: [
+      { id: '攻击', name: '攻击', note: '提高普攻造成的伤害' },
+      { id: '压制', name: '压制',
+        note: '与玩家战斗时，对此属性低于自身的英雄造成的伤害提高，在敌人此属性为0时达到最大值{1}' },
+    ] },
     HeroCfg: { data: [{ id: '兰博', name: '兰博' }] },
   },
 };
@@ -103,6 +108,8 @@ const items = createGameItems(makeClient(), { config });
 const view = await items.read(schedule, current);
 assert.deepEqual(calls.map(call => call[1]), ['EquipsRequest', 'BadgesRequest', 'AllHeroRequest', 'AllItemRequest']);
 assert.equal(view.hint, '');
+assert.equal(view.attrNotes['攻击'], '提高普攻造成的伤害', '装备与徽章筛选也带出官方属性说明');
+assert.match(view.attrNotes['压制'], /压制÷\(压制\+5000\)×100%/, '说明占位符换算成公式');
 assert.equal(view.materials['装备洗炼石'], 5505, '列表读取要带回洗炼材料余量');
 assert.equal(view.rows.length, 2, '装备与徽章都要出现');
 

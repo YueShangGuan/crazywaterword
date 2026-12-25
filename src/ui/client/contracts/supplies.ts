@@ -1,4 +1,4 @@
-import type { ItemAttr } from "./items";
+import { type ItemAttr, parseAttrNotes } from "./items";
 import { isRecord } from "./login-settings";
 
 export type SupplyRow = {
@@ -176,5 +176,10 @@ export function parseSupplies(data: unknown) {
         throw Error("英雄补给盘归属不一致");
     }
   }
-  return { rows, heroes, hint: text(data.hint) };
+  return {
+    rows,
+    heroes,
+    hint: text(data.hint),
+    attrNotes: parseAttrNotes(data.attrNotes),
+  };
 }

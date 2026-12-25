@@ -774,6 +774,7 @@ export function SupplyPanel({ account }: { account: string }) {
   const api = useMemo(() => createAccountRequest(account), [account]);
   const [rows, setRows] = useState<SupplyRow[]>([]);
   const [heroes, setHeroes] = useState<SupplyHero[]>([]);
+  const [attrNotes, setAttrNotes] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [reload, setReload] = useState(0);
@@ -806,6 +807,7 @@ export function SupplyPanel({ account }: { account: string }) {
         const parsed = parseSupplies(data);
         setRows(parsed.rows);
         setHeroes(parsed.heroes);
+        setAttrNotes(parsed.attrNotes);
       } catch (caught) {
         if (controller.signal.aborted) return;
         setError(caught instanceof ApiError ? caught.message : "读取补给失败");
@@ -960,6 +962,7 @@ export function SupplyPanel({ account }: { account: string }) {
     const parsed = parseSupplies(data);
     setRows(parsed.rows);
     setHeroes(parsed.heroes);
+    setAttrNotes(parsed.attrNotes);
     return parsed;
   };
   const confirmPlace = async (
@@ -1286,22 +1289,6 @@ export function SupplyPanel({ account }: { account: string }) {
                     <option value="equipped">已装备</option>
                   </NativeSelect>
                 </label>
-                <label htmlFor="supply-attr">
-                  属性
-                  <NativeSelect
-                    id="supply-attr"
-                    aria-label="补给属性"
-                    value={attr}
-                    onChange={(event) => setAttr(event.target.value)}
-                  >
-                    <option value="">全部</option>
-                    {facets.attrs.map((value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ))}
-                  </NativeSelect>
-                </label>
                 <Button
                   type="button"
                   size="sm"
@@ -1311,6 +1298,30 @@ export function SupplyPanel({ account }: { account: string }) {
                 >
                   清空筛选
                 </Button>
+              </div>
+              <div className={styles.attrOptions}>
+                <Button
+                  type="button"
+                  size="sm"
+                  aria-pressed={attr === ""}
+                  variant={attr === "" ? "default" : "outline"}
+                  onClick={() => setAttr("")}
+                >
+                  全部属性
+                </Button>
+                {facets.attrs.map((name) => (
+                  <Button
+                    key={name}
+                    type="button"
+                    size="sm"
+                    title={attrNotes[name]}
+                    aria-pressed={attr === name}
+                    variant={attr === name ? "default" : "outline"}
+                    onClick={() => setAttr(attr === name ? "" : name)}
+                  >
+                    {name}
+                  </Button>
+                ))}
               </div>
             </div>
           )}

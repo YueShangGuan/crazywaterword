@@ -945,6 +945,7 @@ try {
       expected.guildShip.checkEverySeconds = 60;
       expected.afk = { claimIntervalHours: 0 };
       expected.seasonMerit = { enabled: false, targetRank: 0, leadMinutes: 0 };
+      expected.expedition = { sweepLeadMinutes: 30 };
       expected.homeland = { enabled: false, freeStamina: false, freeBox: false, submitOrders: false,
         reserveStamina: 0, limitedOrders: false,
         useSupplies: false,
@@ -952,10 +953,14 @@ try {
         checkEverySeconds: 300 };
       expected.schedule.afkUpgrade = false;
       expected.schedule.onlineGiftRewards = false;
+      expected.schedule.expeditionSweep = false;
+      expected.schedule.expeditionFinalReward = false;
       Object.assign(expected.schedule, { doubleDanSign: false, doubleDanActive: false, doubleDanDeal: false,
-        doubleDanKoi: false, doubleDanParty: false, doubleDanPartyPass: false, doubleDanWish: false, doubleDanPlant: false });
+        doubleDanKoi: false, doubleDanParty: false, doubleDanPartyPass: false, doubleDanWish: false,
+        doubleDanMakeWish: false, doubleDanPlant: false });
       expected.activityAutomation.doubleDan = false;
       expected.activityAutomation.doubleDanBasketOrders = false;
+      expected.eventActions.doubleDanWishTarget = 'none';
       expected.lineups.mainlinePresetIds = [];
       Object.assign(expected.weeklyActivity, { antiqueRecruitTickets: false, antiqueTicketLimit: 0 });
       expected.museum.targetFragments = [];
@@ -1101,7 +1106,7 @@ try {
     assert.equal(from70().schedule.seasonCardDaily, true);
   });
   test('版本1升级后重复迁移保持一致，保留有效的用户值', () => {
-    assert.equal(SETTINGS_SCHEMA_VERSION, 81);
+    assert.equal(SETTINGS_SCHEMA_VERSION, 83);
     const settings = legacySettings();
     settings.factory.checkEverySeconds = 270;
     settings.resources.diamondDailyLimit = 1234;

@@ -58,4 +58,4 @@
 
 ## 2026-12-21 双旦活动
 
-`doubleDanSign`、`doubleDanActive`、`doubleDanDeal`、`doubleDanKoi`、`doubleDanParty`、`doubleDanWish` 是独立于酆都联动任务的新开关，只在服务器 `SCAllActivity.festivalActivities` 下发 `type=双旦活动` 且对应子活动（11、6、20、31、10 的 instanceId=1）仍处于有效窗口时执行。`doubleDanPlant` 走同一活动的 `limitTimeItem` 中 `item="2026双旦活动"` 的窗口（客户端 `isFestivalOpen` 含结束边界），不看子活动类型。它们没有被列入下线清单，也不复用旧联动任务的通用子类型身份规则，避免普通节日与酆都配置互相恢复。离线回归：`selftest-double-dan.mjs`、`selftest-activity-availability.mjs`。
+`doubleDanSign`、`doubleDanActive`、`doubleDanDeal`、`doubleDanKoi`、`doubleDanParty`、`doubleDanWish`、`doubleDanMakeWish` 是独立于酆都联动任务的新开关，只在服务器 `SCAllActivity.festivalActivities` 下发 `type=双旦活动` 且对应子活动（11、6、20、31、10 的 instanceId=1、19）仍处于有效窗口时执行。`doubleDanPlant` 走同一活动的 `limitTimeItem` 中 `item="2026双旦活动"` 的窗口（客户端 `isFestivalOpen` 含结束边界），不看子活动类型。它们没有被列入下线清单，也不复用旧联动任务的通用子类型身份规则，避免普通节日与酆都配置互相恢复。离线回归：`selftest-double-dan.mjs`、`selftest-activity-availability.mjs`。

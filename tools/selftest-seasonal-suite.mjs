@@ -1445,7 +1445,7 @@ await test('旧导出保留显式关闭值，新默认与罗盘阈值入参校�
   assert.equal(restored.schedule.compassReward, false);
   assert.equal(restored.schedule.armsRaceRewards, false);
   for (const key of ['compassSpin', 'merchantTrade', 'beautyVotes']) assert.equal(restored.schedule[key], false, key + ' 消耗型任务需主动开启');
-  assert.deepEqual(restored.eventActions, { compassThreshold: 10, compassDrawCount: 10 });
+  assert.deepEqual(restored.eventActions, { compassThreshold: 10, compassDrawCount: 10, doubleDanWishTarget: 'none' });
   restored.eventActions.compassDrawCount = 3;
   assert.throws(() => validateSettings(restored));
 });

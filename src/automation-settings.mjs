@@ -11,7 +11,7 @@ import { treasureRewardOptions } from './treasure-reward-filter.mjs';
 import { dailyWindowPattern } from './daily-time-windows.mjs';
 import { hasResidentMaterialRules } from './resident-materials.mjs';
 import { activityAutomationDefaults, activityAutomationFields } from './activity-automation.mjs';
-import { doubleDanTaskKeys } from './double-dan-tasks.mjs';
+import { doubleDanTaskKeys, doubleDanWishTargets } from './double-dan-tasks.mjs';
 import { APPOINTMENT_PRIORITIES, DEFAULT_APPOINTMENT_PRIORITIES, normalizeAppointmentPriorities } from './appointment-priorities.mjs';
 import { validateLineupSettings, validateFleetLineupBindings } from './saved-lineups.mjs';
 import { fleetSpeedDefaults, fleetSpeedEnabled, FLEET_SPEED_NUMBERS, validateFleetSpeeds } from './fleet-speed-settings.mjs';
@@ -26,7 +26,7 @@ export const settingsFile = () => path.join(dataDirectory(), 'automation-setting
 export const SETTINGS_FORMAT = 'crazywaterworld-automation';
 // 文件 version / 账号 settingsVersion 是格式编号，只随结构迁移调整；
 // revision 是每次保存递增的修订号，仅用于并发冲突检查，不能用作格式版本。
-export const SETTINGS_SCHEMA_VERSION = 81;
+export const SETTINGS_SCHEMA_VERSION = 83;
 const LEGACY_SETTINGS_FORMAT = 'crazywaterword-automation';
 const treasureQualityLabels = { ORANGE: '万吨货轮', PURPLE: '中型货轮', BLUE: '小型货轮' };
 const treasureChaseDefaults = {
@@ -60,7 +60,7 @@ export const DEFAULT_SETTINGS = {
   schedule: savedSchedule(taskSettings()),
   afk: { claimIntervalHours: 0 },
   discountShop: { rules: [], fallbackCheapest: false },
-  eventActions: { compassThreshold: 10, compassDrawCount: 10 },
+  eventActions: { compassThreshold: 10, compassDrawCount: 10, doubleDanWishTarget: 'none' },
   activityAutomation: activityAutomationDefaults,
   weeklyActivity: WEEKLY_ACTIVITY_DEFAULTS,
   weekOrder: { enabled: false, allowDiamonds: false },
@@ -95,6 +95,7 @@ export const DEFAULT_SETTINGS = {
   league: { dailyBattleLimit: 1, maxPowerRatio: 0, claimTask: false },
   tasks: { main: false, branch: false, achievements: false },
   progression: { enabled: false, mainline: false, trials: false, raidIds: ['1','2','3'], maxFailures: 3 },
+  expedition: { sweepLeadMinutes: 30 },
   lineups: { presets: [], mainlinePresetId: '', mainlinePresetIds: [], trialPresets: [] },
   trials: { paid: false, ads: false, raidIds: ['1','2','3'], paidPerRaidLimit: 1, dailyDiamondBudget: 450, maxSingleCost: 50 },
   fleetDispatch: { priority: ['cityWar','pirateHunt','worldBoss','follow','treasure','radar','silicon','resourceFields'] },
@@ -130,6 +131,7 @@ const int = (max = 1_000_000_000, min = 0) => ({ kind: 'number', min, max });
 const strings = (max = 300) => ({ kind: 'list', max });
 const constraints = {
   'seasonMerit.targetRank': int(2147483647), 'seasonMerit.leadMinutes': int(),
+  'expedition.sweepLeadMinutes': int(1440, 1),
   ...WEEKLY_ACTIVITY_CONSTRAINTS,
   'fleetSpeed.fleets': { kind: 'fleetSpeeds' },
   ...Object.fromEntries([0,1,2].flatMap(index => Object.entries(FLEET_SPEED_NUMBERS).map(([key, rule]) => ['fleetSpeed.fleets.' + index + '.' + key, rule]))),
@@ -139,6 +141,7 @@ const constraints = {
   'login.quietIntervalSeconds': int(86400, 1), 'login.maxRetries': int(10000, 1),
   'login.quietStart': { kind: 'time' }, 'login.quietEnd': { kind: 'time' },
   'eventActions.compassThreshold':int(999999,1), 'eventActions.compassDrawCount':int(50,1),
+  'eventActions.doubleDanWishTarget': { kind: 'choice', values: doubleDanWishTargets },
   'merchant.quoteMaxAgeSeconds': int(86400, 1), 'merchant.estimateDiscountPercent': int(100),
   'merchant.minPurchaseReturnPercent': int(100),
   'merchant.refreshWaitSeconds': int(3600), 'merchant.liquidationMinutes': int(1440), 'merchant.maxLossPercent': int(100),
@@ -372,6 +375,13 @@ function simplifyHomelandSettings(settings) {
 }
 function validateCurrentSettings(input, { partial = false, catalog = null } = {}) {
   if (plain(input) && !Object.hasOwn(input, 'homeland')) input = { ...input, homeland: { ...HOMELAND_DEFAULTS } };
+  // 早期版本 82 把远征开关放在 expedition 下；旧存档、导入文件与未刷新页面仍可能携带，迁移到常规任务键并保留显式值。
+  input = migrateExpeditionSwitchSettings(input);
+  // 远征扫荡兜底的提前时间是后加设置项；旧存档和旧页面缺少时补默认 30 分钟，显式值保持原样。
+  if (plain(input) && !Object.hasOwn(input, 'expedition')) input = { ...input, expedition: { ...DEFAULT_SETTINGS.expedition } };
+  if (plain(input?.expedition) && !Object.hasOwn(input.expedition, 'sweepLeadMinutes')) {
+    input = { ...input, expedition: { ...input.expedition, sweepLeadMinutes: DEFAULT_SETTINGS.expedition.sweepLeadMinutes } };
+  }
   if (plain(input?.homeland)) {
     input = simplifyHomelandSettings({ ...input, homeland: { useSupplies: false, ...input.homeland } });
   }
@@ -485,11 +495,22 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
     if (missing.length) input = { ...input, schedule: { ...input.schedule,
       ...Object.fromEntries(missing.map(key => [key, false])) } };
   }
+  // 远征扫荡与最终奖励是新增常规任务；旧存档和旧页面缺少时默认关闭，不能借升级默认开启。
+  if (plain(input?.schedule)) {
+    const missing = ['expeditionSweep', 'expeditionFinalReward'].filter(key => !Object.hasOwn(input.schedule, key));
+    if (missing.length) input = { ...input, schedule: { ...input.schedule,
+      ...Object.fromEntries(missing.map(key => [key, false])) } };
+  }
   if (plain(input?.activityAutomation) && !Object.hasOwn(input.activityAutomation, 'doubleDan')) {
     input = { ...input, activityAutomation: { ...input.activityAutomation, doubleDan: false } };
   }
   if (plain(input?.activityAutomation) && !Object.hasOwn(input.activityAutomation, 'doubleDanBasketOrders')) {
     input = { ...input, activityAutomation: { ...input.activityAutomation, doubleDanBasketOrders: false } };
+  }
+  // 圣诞星愿自动许愿目标为后加选项；旧存档和旧页面缺少时默认不许愿，显式选择保持原样。
+  if (plain(input?.eventActions) && !Object.hasOwn(input.eventActions, 'doubleDanWishTarget')) {
+    input = { ...input, eventActions: { ...input.eventActions,
+      doubleDanWishTarget: DEFAULT_SETTINGS.eventActions.doubleDanWishTarget } };
   }
   // 万吨/硅矿的节奏随机化是后加的可选项；旧存档缺少时补 0（维持原调度）。
   for (const [group, fields] of [['treasure', ['checkJitterPercent', 'actionDelaySeconds']],
@@ -694,6 +715,8 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   if (Object.keys(errors).length) throw new SettingsError(errors);
   output.ads.noPrivilege = true;
   output.schedule = savedSchedule(nativeTaskValues(output, output.schedule));
+  // 圣诞星愿自动许愿不设独立开关，由许愿策略直接控制是否参与挂机。
+  output.schedule.doubleDanMakeWish = output.eventActions.doubleDanWishTarget !== 'none';
   return output;
 }
 
@@ -923,6 +946,11 @@ settingsMigrations.set(79, migrateVersion79Settings);
 settingsMigrations.set(80, settings => plain(settings?.homeland) ? { ...settings, homeland: {
   reserveStamina: 0, limitedOrders: false, ...settings.homeland,
 } } : settings);
+// 远征扫荡提前时间是新增设置组；旧版本缺少时补默认 30 分钟，任务开关由常规缺少键补全规则关闭。
+settingsMigrations.set(81, settings => plain(settings) && !Object.hasOwn(settings, 'expedition')
+  ? { ...settings, expedition: { ...DEFAULT_SETTINGS.expedition } } : settings);
+// 版本 82 曾在 expedition 下保存两个远征开关，后改为 schedule 常规任务键；只迁移旧键，保留用户显式开关值。
+settingsMigrations.set(82, migrateExpeditionSwitchSettings);
 const supportedSettingsVersion = version => Number.isSafeInteger(version) && version >= 1;
 const entrySettingsVersion = entry => Object.hasOwn(entry, 'settingsVersion') ? entry.settingsVersion : 1;
 function newestSettingsVersion(store) {
@@ -1211,6 +1239,29 @@ function migrateVersion9Settings(settings) {
 
 function migrateVersion62Settings(settings) {
   return mergeRewardSwitch(settings, 'worldOnline', 'worldOnlineRewards');
+}
+
+// 版本 83 将两个远征开关从 expedition 移到 schedule，名称与其他常规任务一致。
+// 迁移期间若新旧键同时存在，任一为 true 即保留开启；非布尔值继续交给校验报错。
+function migrateExpeditionSwitchSettings(settings) {
+  if (!plain(settings) || !plain(settings.expedition)) return settings;
+  const legacyKeys = [['sweepFallback', 'expeditionSweep'], ['finalReward', 'expeditionFinalReward']];
+  if (!legacyKeys.some(([legacyKey]) => Object.hasOwn(settings.expedition, legacyKey))) return settings;
+  const expedition = { ...settings.expedition };
+  const schedule = plain(settings.schedule) ? { ...settings.schedule } : {};
+  for (const [legacyKey, currentKey] of legacyKeys) {
+    if (!Object.hasOwn(expedition, legacyKey)) continue;
+    const legacyValue = expedition[legacyKey];
+    if (typeof legacyValue !== 'boolean') {
+      throw new SettingsError({ ['expedition.' + legacyKey]: '开关值必须为 true 或 false' });
+    }
+    if (Object.hasOwn(schedule, currentKey) && typeof schedule[currentKey] !== 'boolean') {
+      throw new SettingsError({ ['schedule.' + currentKey]: '开关值必须为 true 或 false' });
+    }
+    schedule[currentKey] = schedule[currentKey] === true || legacyValue;
+    delete expedition[legacyKey];
+  }
+  return { ...settings, schedule, expedition };
 }
 
 function mergeRewardSwitch(settings, legacyKey, currentKey) {

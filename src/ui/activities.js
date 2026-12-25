@@ -27,6 +27,7 @@ const savingGuildShipSettings = new Set();
 let activityAutomationData = null, activityAutomationOwner = null, activityAutomationVersion = 0;
 let activityAutomationStatus = '';
 const savingActivityAutomation = new Set();
+const savingDoubleDanWishTargets = new Set();
 const weekChipMessages = new Map();
 
 bindConsoleSlice('activities', { activitiesData, activitiesAccount, activitiesReceivedAt, selectedActivity, merchantSettingsData, merchantSettingsOwner, merchantSettingsStatus, heroRaidSettingsData, heroRaidSettingsOwner, heroRaidSettingsStatus, seaMerchantSettingsData, seaMerchantSettingsOwner, seaMerchantSettingsStatus, guildShipSettingsData, guildShipSettingsOwner, guildShipSettingsStatus, activityAutomationData, activityAutomationOwner, activityAutomationStatus }, state => {
@@ -495,6 +496,7 @@ function renderActivityTask(box, row, task) {
     doubleDanParty: '领取圣诞派对已解锁的图鉴与进度奖励，不进行合并、生产或购买。',
     doubleDanPartyPass: '领取圣诞派对战令已达标的免费奖励；已购买通行证时一并领取对应奖励。',
     doubleDanWish: '领取圣诞星愿的每日免费礼包和看广告礼包，不抽奖。',
+    doubleDanMakeWish: '使用圣诞礼券自动许愿。默认「不许愿」不参与；「全部使用」会一次用完全部礼券；选择排名目标时逐张许愿并复查排行榜，进入所选名次后停止，每天 23:00–24:00 结算期间不使用礼券。自选大奖自动选择当前赛季可领的第一个奖励。',
     doubleDanPlant: '有圣诞袜种子时自动种到空农田；是否自动收获仍由农田自动化的「自动收割」开关决定。',
     riverScore: '领取走江踏浪已达标的累计积分奖励。',
     riverPass: '领取走江踏浪通行证已达标的免费奖励。',
@@ -516,6 +518,7 @@ function renderActivityTask(box, row, task) {
   button.disabled = pendingActivities.has(key) || snapshot.connected !== true || snapshot.paused || disconnected.has(account)
     || activityLifecycle(row) !== 'active' || activitiesData.catalogOnly;
   const spinInput = task.key === 'compassSpin' ? spinCountInput(account) : null;
+  const wishTarget = task.key === 'doubleDanMakeWish' ? wishTargetSelect(account) : null;
   button.onclick = async () => {
     if (button.disabled || account !== current || snapshot.paused || disconnected.has(account) || pendingActivities.has(key)) return;
     if (activityLifecycle(row) !== 'active' || activitiesData.catalogOnly) { refreshActivities(); return; }
@@ -538,8 +541,13 @@ function renderActivityTask(box, row, task) {
     bar.append(field);
     if (activitiesData.compassSpinEditable === false) bar.appendChild(el('span', 'dim', '在挂机配置中修改'));
   }
+  if (wishTarget) {
+    const field = el('label', 'activity-auto');
+    field.append(el('span', null, '许愿目标'), wishTarget);
+    bar.append(field);
+  }
   bar.appendChild(button);
-  if (row.weekType !== 5) {
+  if (row.weekType !== 5 && task.key !== 'doubleDanMakeWish') {
     const auto = el('label', 'activity-auto');
     const toggle = component('ui-event-switch');
     toggle.dataset.autoTask = task.key;
@@ -586,6 +594,44 @@ function spinCountInput(account) {
     }
   };
   return input;
+}
+
+function wishTargetSelect(account) {
+  const wrapper = component('ui-select');
+  wrapper.classList.add('activity-wish-target');
+  const select = wrapper.querySelector('select');
+  for (const [value, text] of [['none', '不许愿'], ['all', '全部使用'], ['1', '排名第一'], ['2', '排名前2'], ['3', '排名前3'],
+    ['10', '排名前10'], ['20', '排名前20'], ['50', '排名前50'], ['100', '排名前100']]) {
+    const option = el('option', null, text);
+    option.value = value;
+    select.appendChild(option);
+  }
+  let currentTarget = activitiesData.doubleDanWishTarget ?? 'none';
+  select.value = currentTarget;
+  select.setAttribute('aria-label', '圣诞星愿许愿目标');
+  select.disabled = savingDoubleDanWishTargets.has(account);
+  select.onchange = async () => {
+    if (activitiesAccount !== account || !activitiesData || savingDoubleDanWishTargets.has(account)) return;
+    if (select.value === currentTarget) return;
+    savingDoubleDanWishTargets.add(account);
+    select.disabled = true;
+    try {
+      const result = await call('/api/loop/double-dan-wish-target?account=' + encodeURIComponent(account), {
+        method: 'POST', body: JSON.stringify({ doubleDanWishTarget: select.value }),
+      });
+      if (activitiesAccount === account && activitiesData) {
+        currentTarget = result.doubleDanWishTarget;
+        mutateConsoleValue('activities', 'activitiesData', value => { value.doubleDanWishTarget = result.doubleDanWishTarget; });
+      }
+    } catch (error) {
+      select.value = currentTarget;
+      reportError(error, '保存圣诞星愿许愿目标');
+    } finally {
+      savingDoubleDanWishTargets.delete(account);
+      select.disabled = false;
+    }
+  };
+  return wrapper;
 }
 
 function syncActivityTask(key, enabled, account) {

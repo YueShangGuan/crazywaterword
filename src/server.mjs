@@ -63,6 +63,7 @@ import { createPirateAdvanceTask } from './pirate-advance.mjs';
 import { automationControlView, setAutomationControl } from './automation-controls.mjs';
 import { activityAvailability, isActivityTaskAvailable } from './activity-availability.mjs';
 import { activityAutomationFields, activityAutomationSettingFields, activityAutomationControl } from './activity-automation.mjs';
+import { doubleDanWishTargetLabels } from './double-dan-tasks.mjs';
 import http from 'node:http';
 import { setTimeout as recoveryWait } from 'node:timers/promises';
 import fs from 'node:fs';
@@ -1249,6 +1250,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       eventTasks: automationTasks.filter(task => keys.has(task.key)).map(({ key, label }) => ({ key, label, enabled: session.loop.tasks[key] })),
       compassSpinCount: current.settings.eventActions.compassDrawCount,
       compassSpinEditable: !session.preferences,
+      doubleDanWishTarget: current.settings.eventActions.doubleDanWishTarget,
       serverNow: (Date.now() + (session.client?.serverClockOffsetMs || 0)) / 1000,
     };
   }
@@ -5696,6 +5698,23 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         session.loop.compassSpinCount = compassSpinCount;
         emit(session, 'info', '风水罗盘每次最多使用 ' + compassSpinCount + ' 张抽奖券');
         json({ compassSpinCount });
+        return;
+      }
+      if (route === 'POST /api/loop/double-dan-wish-target') {
+        const { session } = scoped_(parsed);
+        const { doubleDanWishTarget } = jsonBody();
+        if (typeof doubleDanWishTarget !== 'string' || !Object.hasOwn(doubleDanWishTargetLabels, doubleDanWishTarget)) {
+          throw new Error('请选择有效的圣诞星愿许愿目标');
+        }
+        const current = settingsView(session);
+        const next = structuredClone(current.settings);
+        next.eventActions.doubleDanWishTarget = doubleDanWishTarget;
+        next.schedule.doubleDanMakeWish = doubleDanWishTarget !== 'none';
+        adoptPreferences(session, saveAutomationSettings(session.id, next,
+          { revision: current.revision, catalog: settingsCatalog(loadConfigSafe()) }));
+        if (session.client) rewardSchedule(session.client).clearTask('doubleDanMakeWish');
+        emit(session, 'info', '圣诞星愿许愿目标已保存：' + doubleDanWishTargetLabels[doubleDanWishTarget]);
+        json({ doubleDanWishTarget });
         return;
       }
       if (route === 'POST /api/loop/control') {

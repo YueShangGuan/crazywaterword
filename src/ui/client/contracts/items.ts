@@ -7,6 +7,8 @@ export type ItemAttr = {
   letter: string;
 };
 
+export type AttrNotes = Record<string, string>;
+
 export type ItemRow = {
   uid: string;
   id: string;
@@ -125,7 +127,17 @@ export function parseItems(data: unknown) {
     rows,
     materials,
     hint: text(data.hint),
+    attrNotes: parseAttrNotes(data.attrNotes),
   };
+}
+
+export function parseAttrNotes(value: unknown): AttrNotes {
+  const notes: AttrNotes = {};
+  if (!isRecord(value)) return notes;
+  for (const [name, note] of Object.entries(value)) {
+    if (name && typeof note === "string" && note) notes[name] = note;
+  }
+  return notes;
 }
 
 export function parseReroll(data: unknown) {

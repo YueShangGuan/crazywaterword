@@ -9,6 +9,20 @@ export const PIRATE_CONFIRMATION_MS = 15 * 60 * 1000;
 export function pirateHuntEnabled(settings) {
   return Boolean(settings?.pirate?.enabled && settings.pirateHunt?.enabled);
 }
+export function pirateHuntDoneKey(world, day) {
+  return 'pirateHuntDone:' + world + ':' + day;
+}
+// 首杀当天彻底结束后才允许免费扫荡。已开始的首杀以持久化的 halted 为准；
+// 全部到顶、尚未出征时用当日完成标记，保留阶段开放后仍可继续首杀的能力。
+export function pirateHuntDayFinished(usage, world) {
+  const id = String(world);
+  const snapshot = usage?.snapshot?.(id);
+  if (!snapshot) return false;
+  if (snapshot.pirateRun) return snapshot.pirateRun.state?.halted === true;
+  if (usage.hasDailyCompletion?.(pirateHuntDoneKey(world, snapshot.day)) === true) return true;
+  // 旧版当日轮次计数已占用但没有进度记录时，首杀当天不会再继续。
+  return Number(snapshot.counters?.['pirateAutoRuns' + id] ?? 0) > 0;
+}
 export function pirateConfirmationStart(ledger, key, details) {
   if (Number.isFinite(details.sentAt) && details.sentAt > 0) return details.sentAt;
   return [ledger.reservationTime?.(key), details.confirmationSince, details.releasedAt * 1000]

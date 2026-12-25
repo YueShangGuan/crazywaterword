@@ -4,6 +4,7 @@ import {EventEmitter} from 'node:events';
 import {loadProtocol} from '../src/proto.mjs';
 import {defaultSettings,createUsageLedger,importAutomationSettings,SETTINGS_FORMAT} from '../src/automation-settings.mjs';
 import {readPirateSweeps,runPirateSweeps} from '../src/pirate-sweeps.mjs';
+import {pirateHuntDoneKey} from '../src/pirates.mjs';
 import {runLoop} from '../src/loop.mjs';
 const p=loadProtocol(),root=fs.mkdtempSync(path.join(os.tmpdir(),'pirate-sweep-'));let count=0,serial=0;
 const test=async(name,fn)=>{await fn();count++;console.log('通过：'+name);};
@@ -22,6 +23,10 @@ function setup(){
  };
  const ledger=createUsageLedger('fake',{file:path.join(root,++serial+'.json')}),options={getSettings:()=>settings,ledger,enabled:()=>true,report:e=>events.push(e)};
  return{settings,client,player,config,state,events,calls,ledger,options};
+}
+function finishHunt(f,state={halted:true}){
+ const world=String(f.player.worldId),snapshot=f.ledger.snapshot(world);
+ return f.ledger.savePirateRun({world,day:snapshot.day,revision:snapshot.pirateRun?.revision??0,progress:{state,active:null,fuelCeiling:null}});
 }
 await test('三个可选种类分别扫荡最高已首杀等级，仅使用每日次数',async()=>{
  for(const type of ['1','2','3']){const f=setup();Object.assign(f.settings.pirateSweep,{types:[type],['times'+type]:-1});await runPirateSweeps(f.client,f.config,f.player,f.options);const writes=f.calls.filter(c=>c.n==='PirateSweepRequest');assert.equal(writes.length,3);assert(writes.every(c=>c.b.uid===Number(type)*100+5));assert(f.calls.every(c=>['AllPirateRequest','PirateKillRecordRequest','MonthCardRequest','PirateSweepRequest'].includes(c.n)));assert.equal(f.ledger.pendingCounters().pirateSweeps??0,0);}
@@ -55,28 +60,62 @@ await test('固定配额完成后整轮跳过，提高次数后继续扫荡', as
  f.settings.pirateSweep.times1=2; await round(); assert.equal(f.state.used,2);
 });
 const sweep=f=>runPirateSweeps(f.client,f.config,f.player,f.options);
-await test('首杀未结算时为本类保留固定次数或应分余额，其他类型仍可扫荡',async()=>{
+await test('自动首杀未结束时完全不扫荡，结束后按最高已首杀等级扫荡',async()=>{
  for (const times1 of [2, -1]) {
   const f = setup();
   f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
   Object.assign(f.settings.pirateSweep, { types: ['1','2'], times1, times2: -1 });
-  f.ledger.reserve({piratePetrol:300}, {}, {}, {uniqueKey:'pirate-first:1001001:1:6:106',
-   details:{kind:'pirateFirst', world:'1001001', type:1, level:6, sentAt:Date.now(), outcome:'started'}});
   await sweep(f);
-  assert.deepEqual(targets(f), [205]);
-  assert.match(f.events.at(-1).reason, /等待海盗先锋 6级首杀战果/);
-  f.state.records[0].maxKilledLevel = 6;
+  assert.deepEqual(targets(f), []);
+  assert.equal(f.events.at(-1).status, 'pending');
+  assert.match(f.events.at(-1).reason, /等待今日海盗首杀全部结束/);
+  finishHunt(f,{halted:false,wins:1,failures:0,reason:'等待舰队回城'});
   await sweep(f);
-  assert.deepEqual(targets(f), [205,106,106]);
+  assert.deepEqual(targets(f), []);
+  finishHunt(f,{halted:true,wins:1,failures:0,reason:'今日海盗自动首杀已停止'});
+  await sweep(f);
+  assert.deepEqual(targets(f), times1===2 ? [105,105,205] : [105,205,105]);
  }
+});
+await test('今日首杀到顶未出征时可开始扫荡，重新开始首杀后再次等待', async () => {
+ const f = setup();
+ f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+ Object.assign(f.settings.pirateSweep, { types: ['1'], times1: -1 });
+ f.ledger.markDailyCompletion(pirateHuntDoneKey('1001001', f.ledger.snapshot().day));
+ await sweep(f);
+ assert.deepEqual(targets(f), [105,105,105]);
+ f.state.used = 0; f.calls.length = 0;
+ finishHunt(f,{halted:false,wins:0,failures:0});
+ await sweep(f);
+ assert.deepEqual(targets(f), []);
+});
+await test('首杀完成标记按北京时间每天重置，次日重新等待当天首杀', async () => {
+ const f = setup();
+ let now = Date.now();
+ const file = path.join(root, 'hunt-day.json');
+ const useLedger = () => createUsageLedger('daily', { file, now: () => now });
+ f.ledger = useLedger(); f.options.ledger = f.ledger;
+ f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+ Object.assign(f.settings.pirateSweep, { types: ['1'], times1: -1 });
+ f.ledger.markDailyCompletion(pirateHuntDoneKey('1001001', f.ledger.snapshot().day));
+ await sweep(f);
+ assert.equal(f.state.used, 3);
+ now += 86400000;
+ f.state.used = 0; f.calls.length = 0;
+ f.ledger = useLedger(); f.options.ledger = f.ledger;
+ await sweep(f);
+ assert.deepEqual(targets(f), []);
+ assert.match(f.events.at(-1).reason, /等待今日海盗首杀全部结束/);
 });
 await test('首杀已推送胜利时等待个人记录同步，超时或关闭首杀后按当前等级扫荡',async()=>{
  const f = setup();
- f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
- const key = 'pirate-first:1001001:1:6:106';
- const details = {kind:'pirateFirst', world:'1001001', type:1, level:6, sentAt:Date.now(), outcome:'won'};
- const records = {[key]: {confirmed:true, details}};
- const preview = () => readPirateSweeps(f.client,f.config,f.player,f.settings,records);
+  f.settings.pirate.enabled = f.settings.pirateHunt.enabled = true;
+  const key = 'pirate-first:1001001:1:6:106';
+  const details = {kind:'pirateFirst', world:'1001001', type:1, level:6, sentAt:Date.now(), outcome:'won'};
+  const records = {[key]: {confirmed:true, details}};
+  finishHunt(f);
+  const usage = () => ({keyRecords:()=>records,snapshot:world=>f.ledger.snapshot(world)});
+  const preview = () => readPirateSweeps(f.client,f.config,f.player,f.settings,usage());
  assert.equal((await preview()).pending,true);
  f.state.records[0].maxKilledLevel = 6;
  assert.equal((await preview()).target.uid,106);

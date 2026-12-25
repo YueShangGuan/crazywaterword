@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cw-double-dan-'));
 process.env.CW_DATA_DIR = folder;
@@ -11,11 +12,12 @@ const { createUsageLedger } = await import('../src/usage-ledger.mjs');
 const { defaultSettings, validateSettings } = await import('../src/automation-settings.mjs');
 const { loadProtocol } = await import('../src/proto.mjs');
 const { doubleDanActivity, doubleDanStatus } = await import('../src/double-dan-activities.mjs');
-const { doubleDanTaskKeys } = await import('../src/double-dan-tasks.mjs');
+const { doubleDanTaskKeys, doubleDanWishTargets } = await import('../src/double-dan-tasks.mjs');
 const { activityEntries, runActivity } = await import('../src/activities.mjs');
 const { isActivityTaskAvailable } = await import('../src/activity-availability.mjs');
 const { activityAutomationControl, activityAutomationFields, activityTaskEnabled } = await import('../src/activity-automation.mjs');
-const { nativePreferenceEnabled } = await import('../src/automation-policy.mjs');
+const { nativePreferenceEnabled, automationWireId } = await import('../src/automation-policy.mjs');
+const { stepObservation } = await import('../src/runtime-progress.mjs');
 const { beginAdRound, takeAdSlot, AD_PACED_REASON, AD_NOT_FINISHED_REASON, AD_PAUSED_REASON } = await import('../src/ad-shop.mjs');
 
 const protocol = loadProtocol();
@@ -40,6 +42,15 @@ const config = {
       { instanceId: 1, packId: 1000, price: 0, dailyLimitCount: 1, name: '免费圣诞星愿礼包' },
       { instanceId: 1, packId: 1001, price: 30, dailyLimitCount: 1, name: '付费礼包' },
       { instanceId: 2, packId: 2000, price: 0, dailyLimitCount: 1, name: '免费盛宴狂欢礼包' },
+    ] },
+    YuanDanCakeLotteryCfg: { data: [
+      { id: 20, choiceRewardId: 0, fixedReward: [['活动26双旦_货币', 2]] },
+      { id: 21, choiceRewardId: 1001, fixedReward: [] },
+    ] },
+    YuanDanSelectRewardLibCfg: { data: [
+      { libId: 1001, rewardId: 100101, season: 2, selectCount: 0, reward: ['未来赛季奖励', 1] },
+      { libId: 1001, rewardId: 100102, season: 1, selectCount: 1, reward: ['限定奖励', 1] },
+      { libId: 1001, rewardId: 100103, season: 1, selectCount: 0, reward: ['通用奖励', 1] },
     ] },
     MergePartyPieceCfg: { data: [
       { pieceId: 'p1', groupId: 'g1', name: '甲' },
@@ -76,6 +87,11 @@ const reward = () => ({ reward: { asset: [{ id: 'RUBY', num: 1 }] } });
 const now = () => Math.floor(Date.now() / 1000);
 const player = { playerId: '9007199254740993', worldId: '1001001' };
 const wire = { low: 20261201, high: 0, unsigned: false };
+const cakeCost = '活动26双旦_抽奖券';
+const makeCakeDetail = (overrides = {}) => ({
+  cakeScore: 100, claimedId: 0, times: 3, cost: { id: cakeCost, num: 1 },
+  minScore: 30, maxScore: 50, layer: 2, selectUsed: {}, topTimes: 0, ...overrides,
+});
 
 function makeFestival(extra = {}) {
   const at = now();
@@ -95,6 +111,7 @@ function makeFestival(extra = {}) {
       sub(10, { instanceId: 2, dailySelectGift: { boughtTimes: {} } }),
       sub(20, { koiDetail: { today: { ticket: [] }, drawTime: at + 3600 } }),
       sub(31, { mergeParty: { cost: { id: '活动26双旦_采摘篮', num: 1 } } }),
+      sub(19, { instanceId: 1, cakeDetail: makeCakeDetail() }),
     ],
     ...extra,
   };
@@ -116,8 +133,73 @@ function makeClient(handlers = {}, festivals = [makeFestival()]) {
 }
 
 const ledgerFor = name => createUsageLedger('double-dan-' + name, { file: path.join(folder, name + '.json') });
-function context(key, ledger, rows = []) {
-  return { key, label: '双旦活动', enabled: () => true, ledger, player, report: entry => rows.push(entry) };
+function context(key, ledger, rows = [], extra = {}) {
+  return { key, label: '双旦活动', enabled: () => true, ledger, player, report: entry => rows.push(entry), ...extra };
+}
+
+function wishClient(festival, { stock = 0, rank = null, spin = null, offsetMs = 0 } = {}) {
+  const calls = [];
+  let itemCount = stock;
+  const client = {
+    connected: true, serverClockOffsetMs: offsetMs, festivals: [festival],
+    async request(name, body, response) {
+      assert(protocol[name], name + ' 应存在于真实协议');
+      assert(protocol[response], response + ' 应存在于真实协议');
+      calls.push({ name, body, response });
+      if (name === 'AllItemRequest') {
+        return { items: itemCount > 0 ? [{ itemId: cakeCost, num: itemCount }] : [] };
+      }
+      if (name === 'ActivityRankRequest') {
+        const value = typeof rank === 'function' ? rank(body, calls) : rank;
+        return value == null ? { item: [], page: 1, totalPage: 1 }
+          : { item: [], myItem: { rank: value, score: 1000 }, page: 1, totalPage: 1 };
+      }
+      if (name === 'SpinCakeLotteryRequest') {
+        if (spin) {
+          const custom = spin(body, calls);
+          if (custom?.throwError) throw custom.throwError;
+          if (custom) {
+            if (Number.isSafeInteger(custom.take)) itemCount = Math.max(0, itemCount - custom.take);
+            return custom.reply;
+          }
+        }
+        const detail = festival.subActivity.find(sub => sub.subActivityType === 19).cakeDetail;
+        const reply = {
+          rewardIds: Array.from({ length: body.num }, () => 1), actualNum: body.num,
+          score: detail.cakeScore + 10 * body.num, times: detail.times + body.num,
+          layer: detail.layer, topTimes: detail.topTimes,
+        };
+        itemCount = Math.max(0, itemCount - body.num);
+        return reply;
+      }
+      throw new Error('未预期的请求 ' + name);
+    },
+  };
+  return { client, calls, get stock() { return itemCount; }, setStock(value) { itemCount = value; } };
+}
+
+function beijingNightScheduler(serverNow, deferred = []) {
+  const next = Math.floor((serverNow + 28800) / 86400) * 86400 - 28800 + 86400;
+  return {
+    nextDay: () => next,
+    defer: (key, until) => deferred.push({ key, until }),
+    deferred,
+  };
+}
+
+function beijingClockOffset(hour, minute = 0, second = 0) {
+  const actual = Math.floor(Date.now() / 1000);
+  const dayStart = Math.floor((actual + 28800) / 86400) * 86400 - 28800;
+  const serverNow = dayStart + hour * 3600 + minute * 60 + second;
+  return { offsetMs: (serverNow - actual) * 1000, serverNow };
+}
+
+function openFestivalAt(festival, serverNow) {
+  const open = serverNow - 3600, close = serverNow + 86400;
+  Object.assign(festival, { startTime: open, endTime: close, openTime: open, closeTime: close });
+  for (const sub of festival.subActivity) Object.assign(sub, { openTime: open, closeTime: close });
+  for (const item of festival.limitTimeItem) Object.assign(item, { openTime: open, closeTime: close });
+  return festival;
 }
 
 try {
@@ -591,6 +673,267 @@ try {
     assert(closedRows.some(entry => entry.skipped && /未开放/.test(entry.reason)));
     assert(!isActivityTaskAvailable('doubleDanPlant', { festivals: [closed] }));
     assert(isActivityTaskAvailable('doubleDanPlant', { festivals: [festival] }));
+  });
+
+  await test('圣诞星愿自动许愿目标默认不许愿，旧存档补默认值，策略同步控制任务开关且非法值被拒绝', () => {
+    const settings = defaultSettings();
+    assert.equal(settings.eventActions.doubleDanWishTarget, 'none');
+    assert.equal(settings.schedule.doubleDanMakeWish, false);
+    assert.deepEqual([...doubleDanWishTargets], ['none', 'all', '1', '2', '3', '10', '20', '50', '100']);
+    for (const target of doubleDanWishTargets) {
+      settings.eventActions.doubleDanWishTarget = target;
+      const validated = validateSettings(settings);
+      assert.equal(validated.eventActions.doubleDanWishTarget, target);
+      assert.equal(validated.schedule.doubleDanMakeWish, target !== 'none');
+    }
+    const legacy = structuredClone(settings);
+    delete legacy.eventActions.doubleDanWishTarget;
+    delete legacy.schedule.doubleDanMakeWish;
+    assert.equal(validateSettings(legacy).eventActions.doubleDanWishTarget, 'none');
+    assert.equal(validateSettings(legacy).schedule.doubleDanMakeWish, false);
+    legacy.eventActions.doubleDanWishTarget = '20';
+    assert.equal(validateSettings(legacy).eventActions.doubleDanWishTarget, '20');
+    assert.equal(validateSettings(legacy).schedule.doubleDanMakeWish, true);
+    settings.eventActions.doubleDanWishTarget = 'not-a-target';
+    assert.throws(() => validateSettings(settings), /有效选项/);
+  });
+
+  await test('圣诞星愿自动许愿全部使用会按客户端 50/10/1 批量耗尽礼券并选定当前赛季自选大奖', async () => {
+    const festival = makeFestival();
+    const detail = festival.subActivity.find(sub => sub.subActivityType === 19).cakeDetail;
+    const wish = wishClient(festival, { stock: 57 });
+    const ledger = ledgerFor('cake-all'), rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledger, rows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: 'all' } }),
+    }));
+    const spins = wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest');
+    assert.deepEqual(spins.map(call => call.body.num), [50, 1, 1, 1, 1, 1, 1, 1]);
+    assert(spins.every(call => JSON.stringify(call.body.activityId) === JSON.stringify(automationWireId('20261201'))));
+    assert(spins.every(call => call.body.selectedReward[21] === 100102), '选择当前赛季可用且未达已选上限的首个奖励');
+    assert.equal(detail.times, 60);
+    assert.equal(detail.cakeScore, 670);
+    assert.equal(wish.stock, 0);
+    assert.equal(wish.calls.filter(call => call.name === 'ActivityRankRequest').length, 1);
+    assert.equal(rows.filter(entry => entry.ok && entry.status === 'confirmed').length, 9);
+    assert.match(rows.at(-1).reason, /已使用全部许愿券（共 57 张），当前未上榜/);
+  });
+
+  await test('圣诞星愿自选大奖达到 selectCount 上限后会换用下一个可用奖励', async () => {
+    const festival = makeFestival();
+    const detail = festival.subActivity.find(sub => sub.subActivityType === 19).cakeDetail;
+    detail.selectUsed = { 100102: 1 };
+    const wish = wishClient(festival, { stock: 10 });
+    const rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledgerFor('cake-choice'), rows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: 'all' } }),
+    }));
+    const spins = wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest');
+    assert.equal(spins.length, 1);
+    assert.equal(spins[0].body.num, 10);
+    assert.deepEqual(spins[0].body.selectedReward, { 21: 100103 });
+    assert.equal(detail.times, 13);
+  });
+
+  await test('圣诞星愿排名目标未达成时逐张许愿并复查排行榜，达标后停止并不再消耗剩余礼券', async () => {
+    const festival = makeFestival();
+    const detail = festival.subActivity.find(sub => sub.subActivityType === 19).cakeDetail;
+    const ranks = [5, 2];
+    const scheduler = beijingNightScheduler(now());
+    const wish = wishClient(festival, { stock: 5, rank: () => ranks.shift() });
+    const rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledgerFor('cake-rank'), rows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: '3' } }), scheduler,
+    }));
+    const spins = wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest');
+    assert.equal(spins.length, 1);
+    assert.equal(spins[0].body.num, 1);
+    assert.equal(wish.calls.filter(call => call.name === 'ActivityRankRequest').length, 2);
+    assert(wish.calls.filter(call => call.name === 'ActivityRankRequest')
+      .every(call => call.body.type === 4 && call.body.page === 1
+        && JSON.stringify(call.body.activityId) === JSON.stringify(automationWireId('20261201'))));
+    assert.equal(detail.times, 4);
+    assert.equal(wish.stock, 4, '达到目标后剩余礼券保留');
+    assert.equal(scheduler.deferred.length, 1);
+    assert.equal(scheduler.deferred[0].key, 'doubleDanMakeWish');
+    assert.equal(scheduler.deferred[0].until, scheduler.nextDay());
+    assert(rows.some(entry => entry.ok && entry.status === 'confirmed'));
+    assert.match(rows.at(-1).reason, /已达到排名前3目标，当前排名第 2 名（积分 1000）/);
+    assert.deepEqual(stepObservation(rows.at(-1)).state, 'ok');
+    assert.match(stepObservation(rows.at(-1)).text, /当前排名第 2 名（积分 1000）/);
+  });
+
+  await test('圣诞星愿排名目标开始时已达标则不用礼券，未上榜时先用一张再复查', async () => {
+    const already = makeFestival();
+    const scheduler = beijingNightScheduler(now());
+    const wish = wishClient(already, { stock: 10, rank: 8 });
+    const rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledgerFor('cake-rank-met'), rows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: '10' } }), scheduler,
+    }));
+    assert.equal(wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest').length, 0);
+    assert.equal(wish.stock, 10);
+    assert(rows.some(entry => entry.skipped && /第 8/.test(entry.reason) && /排名前10/.test(entry.reason)));
+    assert.equal(scheduler.deferred.length, 1);
+
+    const unranked = makeFestival();
+    const detail = unranked.subActivity.find(sub => sub.subActivityType === 19).cakeDetail;
+    const ranks = [null, 95];
+    const second = wishClient(unranked, { stock: 2, rank: () => ranks.shift() });
+    const secondRows = [];
+    await doubleDanActivity(second.client, config, context('doubleDanMakeWish', ledgerFor('cake-unranked'), secondRows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: '100' } }), scheduler: beijingNightScheduler(now()),
+    }));
+    const spins = second.calls.filter(call => call.name === 'SpinCakeLotteryRequest');
+    assert.equal(spins.length, 1);
+    assert.equal(spins[0].body.num, 1);
+    assert.equal(second.calls.filter(call => call.name === 'ActivityRankRequest').length, 2);
+    assert.equal(detail.times, 4);
+    assert.equal(second.stock, 1);
+  });
+
+  await test('北京时间 23:00–24:00 结算期间不使用许愿券并把下次检查排到次日零点', async () => {
+    const { offsetMs, serverNow } = beijingClockOffset(23, 10);
+    const festival = openFestivalAt(makeFestival(), serverNow);
+    const scheduler = beijingNightScheduler(serverNow);
+    const wish = wishClient(festival, { stock: 10, offsetMs, rank: 99 });
+    const rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledgerFor('cake-night'), rows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: 'all' } }), scheduler,
+    }));
+    assert.equal(wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest').length, 0);
+    assert.equal(wish.stock, 10);
+    assert(rows.some(entry => entry.skipped && /23:00/.test(entry.reason) && /结算/.test(entry.reason)));
+    assert.match(rows.at(-1).reason, /当前排名第 99 名（积分 1000）/);
+    assert.equal(scheduler.deferred.length, 1);
+    assert.equal(scheduler.deferred[0].until, scheduler.nextDay());
+  });
+
+  await test('排名模式许愿过程中跨入 23 点会立即停止后续用券', async () => {
+    const start = beijingClockOffset(22, 55);
+    const night = beijingClockOffset(23, 5);
+    const festival = openFestivalAt(makeFestival(), start.serverNow);
+    const wish = wishClient(festival, { stock: 5, offsetMs: start.offsetMs, rank: 200 });
+    const original = wish.client.request.bind(wish.client);
+    let spins = 0;
+    wish.client.request = async (name, body, response) => {
+      const reply = await original(name, body, response);
+      if (name === 'SpinCakeLotteryRequest') {
+        spins++;
+        wish.client.serverClockOffsetMs = night.offsetMs;
+      }
+      return reply;
+    };
+    const scheduler = beijingNightScheduler(start.serverNow);
+    const rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledgerFor('cake-cross-night'), rows, {
+      settings: () => ({ eventActions: { doubleDanWishTarget: '10' } }), scheduler,
+    }));
+    assert.equal(spins, 1);
+    assert.equal(festival.subActivity.find(sub => sub.subActivityType === 19).cakeDetail.times, 4);
+    assert.equal(scheduler.deferred.length, 1);
+    assert(scheduler.deferred[0].until >= night.serverNow);
+    assert(rows.some(entry => entry.ok && entry.status === 'confirmed'));
+    assert.match(rows.at(-1).reason, /23:00–24:00 排行榜结算，不使用许愿券，当前排名第 200 名/);
+  });
+
+  await test('圣诞星愿许愿结果未知时保留账本，状态未变不重复发送，重新读到进度后确认并继续', async () => {
+    const festival = makeFestival();
+    const detail = festival.subActivity.find(sub => sub.subActivityType === 19).cakeDetail;
+    let timeout = true;
+    const wish = wishClient(festival, {
+      stock: 1,
+      spin: () => {
+        if (timeout) { timeout = false; return { throwError: new Error('请求超时') }; }
+        return null;
+      },
+    });
+    const ledger = ledgerFor('cake-unknown'), rows = [];
+    const run = () => doubleDanActivity(wish.client, config,
+      context('doubleDanMakeWish', ledger, rows, { settings: () => ({ eventActions: { doubleDanWishTarget: 'all' } }) }));
+    await run();
+    assert.equal(wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest').length, 1);
+    assert(rows.some(entry => entry.ok === false && entry.status === 'unknown'));
+    await run();
+    assert.equal(wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest').length, 1, '结果待确认时不重复许愿');
+    // 模拟重连后服务器快照显示前次许愿已到账，同时账号又获得一张新礼券。
+    detail.times += 1;
+    detail.cakeScore += 10;
+    await run();
+    assert.equal(wish.calls.filter(call => call.name === 'SpinCakeLotteryRequest').length, 2);
+    assert.equal(detail.times, 5);
+    assert(rows.some(entry => entry.reason === '已回读确认前次操作'));
+    assert(!Object.values(ledger.keyRecords()).some(record => !record.confirmed && !record.expired));
+  });
+
+  await test('圣诞星愿可用子活动未开放时自动许愿任务不可用也不发送请求', async () => {
+    const festival = makeFestival();
+    festival.subActivity = festival.subActivity.filter(sub => sub.subActivityType !== 19);
+    assert(!isActivityTaskAvailable('doubleDanMakeWish', { festivals: [festival] }));
+    assert(isActivityTaskAvailable('doubleDanWish', { festivals: [festival] }));
+    const wish = wishClient(festival, { stock: 10 });
+    const rows = [];
+    await doubleDanActivity(wish.client, config, context('doubleDanMakeWish', ledgerFor('cake-closed'), rows));
+    assert.equal(wish.calls.length, 0);
+    assert(rows.some(entry => entry.skipped && /未开放/.test(entry.reason)));
+    const open = makeFestival();
+    const none = wishClient(open, { stock: 10 });
+    const noneRows = [];
+    await doubleDanActivity(none.client, config, context('doubleDanMakeWish', ledgerFor('cake-none'), noneRows));
+    assert.equal(none.calls.length, 0, '默认不许愿不发送任何请求');
+    assert(noneRows.some(entry => entry.skipped && /不许愿/.test(entry.reason)));
+  });
+
+  await test('活动页圣诞星愿许愿目标控件显示全部选项并保存到对应账号接口', async () => {
+    const script = fs.readFileSync(new URL('../src/ui/activities.js', import.meta.url), 'utf8');
+    const start = script.indexOf('function wishTargetSelect(');
+    const end = script.indexOf('\nfunction syncActivityTask(', start);
+    assert(start >= 0 && end > start);
+    const calls = [], errors = [];
+    const select = {
+      value: '', disabled: false, options: [],
+      appendChild(option) { this.options.push(option); return option; },
+      setAttribute() {},
+    };
+    let rejectCall = false;
+    const context = {
+      activitiesData: { doubleDanWishTarget: 'none' }, activitiesAccount: 'acc',
+      savingDoubleDanWishTargets: new Set(),
+      component(tag) {
+        assert.equal(tag, 'ui-select');
+        return { classList: { add() {} }, querySelector: name => { assert.equal(name, 'select'); return select; } };
+      },
+      el(tag, cls, text) { return { tag, cls, text, value: '', appendChild() {} }; },
+      async call(url, options) {
+        calls.push({ url, method: options.method, body: JSON.parse(options.body) });
+        if (rejectCall) throw new Error('保存失败');
+        return { doubleDanWishTarget: JSON.parse(options.body).doubleDanWishTarget };
+      },
+      mutateConsoleValue(slice, key, change) {
+        assert.equal(slice, 'activities'); assert.equal(key, 'activitiesData'); change(context.activitiesData);
+      },
+      reportError(error) { errors.push(error.message); },
+    };
+    const wishTargetSelect = vm.runInNewContext(script.slice(start, end) + '\nwishTargetSelect;', context);
+    const wrapper = wishTargetSelect('acc');
+    assert.deepEqual(select.options.map(option => [option.value, option.text]),
+      [['none', '不许愿'], ['all', '全部使用'], ['1', '排名第一'], ['2', '排名前2'], ['3', '排名前3'],
+        ['10', '排名前10'], ['20', '排名前20'], ['50', '排名前50'], ['100', '排名前100']]);
+    assert.equal(select.value, 'none');
+    select.value = '20';
+    await select.onchange();
+    assert.deepEqual(calls[0], { url: '/api/loop/double-dan-wish-target?account=acc', method: 'POST', body: { doubleDanWishTarget: '20' } });
+    assert.equal(context.activitiesData.doubleDanWishTarget, '20');
+    assert.equal(select.disabled, false);
+    assert.equal(context.savingDoubleDanWishTargets.size, 0);
+    rejectCall = true;
+    select.value = '50';
+    await select.onchange();
+    assert.equal(select.value, '20');
+    assert.equal(context.activitiesData.doubleDanWishTarget, '20');
+    assert.equal(errors[0], '保存失败');
+    assert.equal(context.savingDoubleDanWishTargets.size, 0);
+    assert(wrapper);
+    assert(script.includes("task.key !== 'doubleDanMakeWish'"), '自动许愿任务不渲染独立的自动运行开关');
   });
 
   console.log('双旦活动免费领取测试 ' + passed + '/' + passed + ' 通过');

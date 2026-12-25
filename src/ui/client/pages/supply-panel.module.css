@@ -13,6 +13,7 @@
 
   .toolbar,
   .facets,
+  .attrOptions,
   .placedList {
     display: flex;
     flex-wrap: wrap;

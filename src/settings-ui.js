@@ -7,7 +7,7 @@ const configCategories = { base: '基地', world: '世界', heroes: '英雄', an
 const activityOwnedSettings = new Set(['weekOrder.enabled', 'schedule.weekOrderSubmit', 'weekOrder.allowDiamonds', 'schedule.weekOrderFinal',
   'schedule.beautyVotes', 'schedule.beautyGift',
   'schedule.doubleDanSign', 'schedule.doubleDanActive', 'schedule.doubleDanDeal', 'schedule.doubleDanKoi',
-  'schedule.doubleDanParty', 'schedule.doubleDanPartyPass', 'schedule.doubleDanWish', 'schedule.doubleDanPlant',
+  'schedule.doubleDanParty', 'schedule.doubleDanPartyPass', 'schedule.doubleDanWish', 'schedule.doubleDanMakeWish', 'schedule.doubleDanPlant',
   'activityAutomation.doubleDan', 'activityAutomation.doubleDanBasketOrders',
   'heroRaid.enabled', 'heroRaid.challenge', 'heroRaid.retryTimes', 'heroRaid.orders', 'heroRaid.lottery', 'heroRaid.rewards']);
 const baseFamilies = [
@@ -505,9 +505,14 @@ const configGroups = [
     configField('progression.maxFailures','失败停止次数','number',{unit:'次',help:'主线与每个试炼分别累计同一关的连续战败，通关清零。跨挂机轮次和断线重连保留；达到上限后本次挂机不再重试，暂停后重新开始挂机可重试。不是挑战总次数，也不统计网络错误。仅用于挂机，挑战页手动参数独立。'}),
     configField('schedule.trialSweep','试炼首轮免费扫荡','switch',{help:'只使用免费档位，扫荡与自动推关分别控制，不计入失败停止次数。'}),
   ] },
+  { id: 'expedition', title: '远征', category: 'world', fields: [
+    configField('schedule.expeditionSweep', '远征扫荡兜底', 'switch', { help: '默认关闭。挂机运行时，在本期远征结束前的设定时间内，如果本期尚未开始（未选英雄且没有进度）且存在以前通关的期次，就自动扫荡最高的可扫荡期次。已开始、已通关或已领取最终奖励的本期不触发。只发送 ExpeditionSweepRequest，不选英雄、不挑战关卡、不领取最终奖励。' }),
+    configField('expedition.sweepLeadMinutes', '提前时间', 'number', { parent: 'schedule.expeditionSweep', when: d => d.schedule?.expeditionSweep, unit: '分钟', help: '默认提前 30 分钟，可填 1–1440 分钟。仅当距本期结束不超过该值时才触发；设得比整期还长相当于整期都在窗口内。' }),
+    configField('schedule.expeditionFinalReward', '自动领取通关奖励', 'switch', { help: '默认关闭。挂机运行且检测到本期远征全部通关、最终奖励可领取（gotFinal 仍为 false）时，自动发送 ExpeditionGotFinalRewardRequest{raidId} 领取；回读确认领取成功后不再重复提交。与扫荡兜底相互独立，不要求处于结束前窗口。' }),
+  ] },
   { id: 'pirate-hunt', title: '海盗', category: 'world', fields: [
     configField('pirate.enabled','开启挂机'),
-    configField('schedule.pirate','每日免费扫荡','switch',{help:'同时开启自动挑战时，先检查首杀。已派出舰队的种类等战果确认后再扫荡。没有可派舰队时，按已首杀的最高等级扫荡。'}),
+    configField('schedule.pirate','每日免费扫荡','switch',{help:'同时开启自动挑战时，先检查首杀；今日首杀整轮彻底结束前不开始扫荡。首杀结束后按最终个人首杀记录扫荡最高已首杀等级；关闭自动挑战后不等待。'}),
     configField('pirateSweep.types','免费扫荡目标','multi',{options:[['1','海盗先锋'],['2','海盗精锐'],['3','海盗头目']],selectAll:true,empty:'未选择扫荡目标',help:'三类共享每日免费次数。固定次数按先锋、精锐、头目的顺序分配，每类扫荡已首杀的最高等级。'}),
     ...['海盗先锋','海盗精锐','海盗头目'].map((name,index)=>configField('pirateSweep.times'+(index+1),name+'每日扫荡次数','number',{
       unit:'次',when:d=>d.pirateSweep.types.includes(String(index+1)),help:'填正整数指定每日次数，0 表示跳过，-1 表示使用固定次数分配后的余额。多个种类填 -1 时优先扫荡今天刷得较少的种类。',

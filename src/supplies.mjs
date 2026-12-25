@@ -4,6 +4,7 @@
 import { iconEntry } from './art.mjs';
 import { uidText, wireUid } from './hero-equipment.mjs';
 import { attrTables, bestRating, computeAttrs, computeBase, enhanceNames, RATING_LETTERS } from './item-attrs.mjs';
+import { attributeNotes } from './attr-notes.mjs';
 
 export const SUPPLY_BOARD_SIZE = 6;
 export const SUPPLY_BOARD_CELLS = SUPPLY_BOARD_SIZE * SUPPLY_BOARD_SIZE;
@@ -54,6 +55,7 @@ export function supplyBoardIndexes(cells, pos) {
 export function createGameSupplies(client, { config } = {}) {
   const tables = attrTables(config);
   const names = enhanceNames(client.protocol);
+  const attrNotes = attributeNotes(config);
   const definitions = new Map(rows(config, 'HeroSupplyCfg').filter(row => row?.id).map(row => [row.id, row]));
   const shapes = shapeTable(config);
   const heroNames = new Map(rows(config, 'HeroCfg').filter(row => row?.id).map(row => [row.id, row.name]));
@@ -139,7 +141,7 @@ export function createGameSupplies(client, { config } = {}) {
     }
 
     for (const [uid, location] of placed) Object.assign(byUid.get(uid), location);
-    return { rows: [...byUid.values()], heroes, hint: '' };
+    return { rows: [...byUid.values()], heroes, hint: '', attrNotes };
   }
 
   async function load(current) {

@@ -56,6 +56,7 @@ export const operationLabels = {
   '/api/lineup-presets/bind': '设置挑战阵容',
   '/api/lineup-presets/recover': '恢复原阵容',
   '/api/loop/compass-spin-count': '设置罗盘抽奖券用量',
+  '/api/loop/double-dan-wish-target': '设置圣诞星愿许愿目标',
   '/api/world/order/reroll':'手动刷新居民订单',
   '/api/guild/tech':'读取联盟科技','/api/guild/tech/upgrade':'升级联盟科技',
   '/api/accounts': '读取账号列表', '/api/accounts/export': '导出账号',
