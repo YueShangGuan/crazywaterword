@@ -148,6 +148,28 @@ try {
     assert(isActivityTaskAvailable('compassSpin', { festivals: [row], serverClockOffsetMs: Number.NaN }));
   });
 
+  await test('风采大赛只在服务器投票窗口内显示与执行，离线保留历史入口', () => {
+    const startTime = seconds() - 10, endTime = seconds() + 10;
+    const window = { period: 1, startTime, endTime };
+    const client = { beautyWindow: window };
+    const keys = ['beautyVotes', 'beautyGift'];
+    for (const key of keys) {
+      assert(isActivityTaskAvailable(key), key + ' 离线保留');
+      assert(isActivityTaskAvailable(key, client), key + ' 开放期可用');
+      assert(!isActivityTaskAvailable(key, {}), key + ' 缺少窗口不可用');
+      assert(!isActivityTaskAvailable(key, { beautyWindow: { ...window, startTime: seconds() + 1 } }), key + ' 未开始');
+      assert(!isActivityTaskAvailable(key, { beautyWindow: { ...window, endTime: seconds() } }), key + ' 已结束');
+      assert(!isActivityTaskAvailable(key, { beautyWindow: { ...window, startTime: 0 } }), key + ' 无效开始');
+      assert(!isActivityTaskAvailable(key, { beautyWindow: { ...window, endTime: 0 } }), key + ' 无效结束');
+      assert(!isActivityTaskAvailable(key, { beautyWindow: { ...window, startTime: String(seconds() + 1) } }), key + ' 未开放字符串时间');
+      assert(isActivityTaskAvailable(key, { beautyWindow: { ...window, startTime: toLong(seconds() - 10), endTime: toLong(endTime) } }), key + ' int64 窗口');
+      assert(isActivityTaskAvailable(key, { beautyWindow: window, serverClockOffsetMs: Number.NaN }), key + ' 非法偏移按零');
+      assert(!isActivityTaskAvailable(key, { beautyWindow: window, serverClockOffsetMs: 11000 }), key + ' 偏移后结束');
+      assert(isActivityTaskAvailable(key, { beautyWindow: window, serverClockOffsetMs: -5000 }), key + ' 偏移后仍开放');
+    }
+    assert.equal(nextActivityBoundary({ ...client, tradeWindow: { ...window } }, key => key === 'beautyGift'), now + 10000);
+  });
+
   await test('定时边界按主子活动交集和服务器偏移计算，只采纳当前连接启用任务', () => {
     const row = festival([28], { openTime: seconds() + 2, closeTime: seconds() + 20,
       subActivity: [{ subActivityType: 28, openTime: seconds() + 5, closeTime: seconds() + 50 }] });

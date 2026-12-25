@@ -479,6 +479,42 @@ try {
       session.client = previousClient;
     }
   });
+
+  await test('运行总览只在风采大赛开放窗口内列出控件，结束后保留开关', async () => {
+    const session = app.sessions.get('event-a'), previousClient = session.client;
+    const client = new EventEmitter();
+    const now = Math.floor(Date.now() / 1000);
+    const window = { period: 1, startTime: now - 30, endTime: now + 30 };
+    Object.assign(client, { connected: true, serverClockOffsetMs: 0, beautyWindow: window });
+    session.client = client;
+    const beautyControls = ['schedule.beautyVotes', 'schedule.beautyGift'];
+    const beautyTasks = ['beautyVotes', 'beautyGift'];
+    const visible = (view, keys) => keys.every(key => view.controls.some(control => control.key === key));
+    const listed = (view, keys) => keys.every(key => view.tasks.some(task => task.key === key));
+    try {
+      const previous = ok(await api('settings'));
+      const settings = structuredClone(previous.settings);
+      Object.assign(settings.schedule, { beautyVotes: true, beautyGift: false });
+      ok(await api('settings', { settings, revision: previous.revision, baseRevision: previous.baseRevision }));
+      const open = ok(await api('loop'));
+      assert(visible(open, beautyControls) && listed(open, beautyTasks));
+      client.beautyWindow = { ...window, startTime: now + 60, endTime: now + 120 };
+      const upcoming = ok(await api('loop'));
+      for (const key of beautyControls) assert(!upcoming.controls.some(control => control.key === key), key);
+      for (const key of beautyTasks) assert(!upcoming.tasks.some(task => task.key === key), key);
+      client.beautyWindow = { ...window, endTime: now };
+      const ended = ok(await api('loop'));
+      for (const key of beautyControls) assert(!ended.controls.some(control => control.key === key), key);
+      client.beautyWindow = null;
+      const missing = ok(await api('loop'));
+      for (const key of beautyControls) assert(!missing.controls.some(control => control.key === key), key);
+      const saved = ok(await api('settings'));
+      assert.equal(saved.settings.schedule.beautyVotes, true);
+      assert.equal(saved.settings.schedule.beautyGift, false);
+    } finally {
+      session.client = previousClient;
+    }
+  });
   console.log('活动下线HTTP专项 ' + passed + '/' + passed + ' 通过');
 } finally {
   await app.close();

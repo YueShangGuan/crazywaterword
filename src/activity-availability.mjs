@@ -99,6 +99,14 @@ function hasOpenStocking(client, now) {
     }));
 }
 
+const timedTasks = {
+  tradeWindow: ['merchantTrade', 'merchantRewards', 'tradeTasks'],
+  beautyWindow: ['beautyGift', 'beautyVotes'],
+};
+
+// 风采大赛按服务器投票窗口显示和执行；海商王仍由走商监控按 tradeWindow 自行接续并等待开市。
+const beautyTaskKeys = new Set(timedTasks.beautyWindow);
+
 export function isActivityTaskAvailable(taskKey, client = null) {
   if (taskKey === 'doubleDanPlant') {
     if (!client) return true;
@@ -111,6 +119,13 @@ export function isActivityTaskAvailable(taskKey, client = null) {
     const offset = Number.isFinite(client.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
     return hasOpenDoubleDan(client, taskKey, doubleRule.alternatives, (Date.now() + offset) / 1000);
   }
+  if (beautyTaskKeys.has(taskKey)) {
+    if (!client) return true;
+    const offset = Number.isFinite(client.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
+    const now = (Date.now() + offset) / 1000;
+    const start = integer(client.beautyWindow?.startTime), end = integer(client.beautyWindow?.endTime);
+    return start > 0 && end > start && start <= now && now < end;
+  }
   const rule = taskRules.get(taskKey);
   if (!rule) return true;
   const offset = Number.isFinite(client?.serverClockOffsetMs) ? client.serverClockOffsetMs : 0;
@@ -122,10 +137,6 @@ const weeklyTasks = {
   1: ['weekPass'], 2: ['weekCharge'], 3: ['weekHeroStar'],
   4: ['weekGift', 'weekTimes', 'weekLotterySpin', 'weekSupplyFree'], 5: ['weekOrderSubmit', 'weekOrderFinal'],
   6: ['weekChipFree', 'weekSupplyFree'], 7: ['weekUniqueFree', 'weekSupplyFree'],
-};
-const timedTasks = {
-  tradeWindow: ['merchantTrade', 'merchantRewards', 'tradeTasks'],
-  beautyWindow: ['beautyGift', 'beautyVotes'],
 };
 export const activityTimeTasks = [...new Set([
   ...taskRules.keys(), ...doubleDanRules.keys(), ...doubleDanTaskKeys, ...Object.values(weeklyTasks).flat(), ...Object.values(timedTasks).flat(), 'newbieLogin',
