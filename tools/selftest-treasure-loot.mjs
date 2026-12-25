@@ -6,7 +6,7 @@ import path from 'node:path';
 import { defaultSettings, validateSettings, createUsageLedger, saveAutomationSettings, loadAutomationSettings, exportAutomationSettings, importAutomationSettings, nativeTaskValues } from '../src/automation-settings.mjs';
 import { exactAutomationId } from '../src/automation-policy.mjs';
 import { loadProtocol } from '../src/proto.mjs';
-import { readTreasureLoot, planTreasureLoot, runTreasureLoot, treasureDispatchKey } from '../src/treasure-loot.mjs';
+import { readTreasureLoot, planTreasureLoot, runTreasureLoot, treasureDispatchKey, treasureRecallEligible } from '../src/treasure-loot.mjs';
 import { runLoop } from '../src/loop.mjs';
 import { treasureFixture, treasureSettings } from './fixtures/treasure-loot.mjs';
 import { treasureCycleFixture, treasureCycleSettings } from './fixtures/treasure-cycle.mjs';
@@ -690,6 +690,51 @@ try {
     s.treasure.petrolReserve = 0; s.treasure.dailyDispatchLimit = 2;
     assert.equal((await preview(f, s, { usage: { counters: { treasureDispatches: 1 } } })).actions.length, 1);
     f.state.stats.todayRewardTimes = 3; assert.equal((await preview(f, s)).actions.length, 0);
+  });
+
+  await check('万吨召回前复用派遣门槛：打满就停已满不召回，每次参与或可追杀仍召回', async () => {
+    const eligible = async (f, s, options = {}) => treasureRecallEligible(
+      await readTreasureLoot(f.client, f.protocol, f.config, f.player, { preferences: s.treasure }),
+      s, { usage: { counters: {} }, ...options });
+    const f = treasureFixture(), s = treasureSettings();
+    Object.assign(s.treasure, { recallSilicon: true, recallFleetIds: ['1远征船'] });
+    assert.equal(await eligible(f, s), true);
+    f.state.stats.todayRewardTimes = 3;
+    assert.equal(await eligible(f, s), false, '打满就停已满，不需要召回');
+    s.treasure.participationMode = 'always';
+    assert.equal(await eligible(f, s), true, '每次参与仍会派出');
+    s.treasure.participationMode = 'untilFull';
+    Object.assign(s.treasure, { chase: true, chaseNames: ['同行者甲'] });
+    assert.equal(await eligible(f, s), true, '满奖后仍可按追杀派出');
+    s.treasure.chase = false;
+    f.state.stats.todayRewardTimes = 1;
+    s.treasure.dailyDispatchLimit = 1;
+    assert.equal(await eligible(f, s, { usage: { counters: { treasureDispatches: 1 } } }), false, '每日出征次数已满');
+    s.treasure.dailyDispatchLimit = 0;
+    f.state.stats.todayRewardTimes = 0;
+    for (const fleet of f.state.fleets) fleet.state = 2;
+    assert.equal(await eligible(f, s), false, '没有可派出的舰队');
+    Object.assign(f.state.fleets[0], { state: 5, curGridIdx: 5000, chipWar: { rewardTs: 1 } });
+    assert.equal(await eligible(f, s), true, '名单内的采硅矿舰队召回后可以派出');
+    s.treasure.recallFleetIds = ['2远征船'];
+    assert.equal(await eligible(f, s), false, '不在召回名单的矿队不会归城，不能据此召回');
+    s.treasure.recallFleetIds = ['1远征船'];
+    f.state.fuel = 499;
+    assert.equal(await eligible(f, s), false, '汽油不足一次出征');
+    f.state.fuel = 500;
+    s.treasure.personalProgressLimit = 0;
+    assert.equal(await eligible(f, s), false, '个人进度上限为 0，停止新派遣');
+    // 工具自己派出的矿队有已确认的硅矿任务记录；撤回会结束它，不能因此认为召回后不可用。
+    const mining = treasureFixture(), miningSettings = treasureSettings(), miningUsage = ledger();
+    Object.assign(miningSettings.treasure, { recallSilicon: true, recallFleetIds: ['1远征船'] });
+    Object.assign(mining.state.fleets[0], { state: 5, curGridIdx: 5000, chipWar: { rewardTs: 1 } });
+    mining.state.fleets[1].state = 2;
+    const ticket = miningUsage.reserve({}, {}, {}, { uniqueKey: 'silicon:' + mining.player.worldId + ':1',
+      details: { kind: 'siliconDispatch', worldId: mining.player.worldId, buildingId: '1远征船', active: true } });
+    miningUsage.confirm(ticket);
+    assert.equal(treasureRecallEligible(await readTreasureLoot(mining.client, mining.protocol, mining.config, mining.player,
+      { preferences: miningSettings.treasure }), miningSettings,
+    { usage: miningUsage.snapshot(), keys: miningUsage.keyRecords() }), true, '当前硅矿记录不应阻止召回判断');
   });
 
   await check('完整挂机链路单开追杀只派往对手所在的货轮', async () => {

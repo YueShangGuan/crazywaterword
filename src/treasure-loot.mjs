@@ -97,6 +97,49 @@ function fallbackState(snapshot, preferences) {
   return { active: true, targetRewards, reason: `中小货轮兜底已启用，今日领奖 ${snapshot.todayRewardTimes}/${targetRewards}` };
 }
 
+// 刷新前召回矿队也要服从万吨的派遣门槛：打满就停已满、不在参与时段、
+// 次数/进度门槛或没有可用舰队时，刷新后不会实际派出舰队，就不必召回。
+// 这里不检查当前货轮：它们会在刷新时更换，当前没有目标不代表刷新后不派。
+export function treasureRecallEligible(snapshot, settings, {
+  usage = { counters: {} }, keys = {}, pendingFuel = 0,
+} = {}) {
+  const p = settings?.treasure, at = snapshot?.nextRefreshTime;
+  if (!p || !treasureAutomationEnabled(settings) || snapshot?.reason || !integer(at, 1)) return false;
+  if (participationWait(p, at)) return false;
+  if (!integer(pendingFuel) || !integer(snapshot.fuel) || !integer(snapshot.fuelPerFleet, 1)) return false;
+  if (snapshot.fuel - pendingFuel < snapshot.fuelPerFleet) return false;
+  const chasePossible = p.chase === true && treasureChaseActive(p, at);
+  const count = usage?.counters?.treasureDispatches ?? 0;
+  if (!integer(count)) return false;
+  const fallback = fallbackState({ ...snapshot, now: at }, p);
+  const normalPossible = (p.autoJoin || p.follow) && !snapshot.rewardStatusReason &&
+    !(snapshot.todayRewardTimes >= snapshot.rewardLimit && p.participationMode !== 'always') &&
+    !(p.dailyDispatchLimit > 0 && count >= p.dailyDispatchLimit) &&
+    integer(p.personalProgressLimit, 1) &&
+    (normalQualities(p).length > 0 || (fallback.active && (p.fallbackQualities ?? []).length > 0));
+  if (!normalPossible && !chasePossible) return false;
+  const worldKeys = recordsInWorld(keys, snapshot.worldId);
+  const recalled = new Set((p.recallFleetIds ?? []).filter(id => snapshot.fleets.some(fleet => fleet.buildingId === id && isMiningSilicon(fleet))));
+  for (const id of p.fleetIds ?? []) {
+    const fleet = snapshot.fleets.find(row => row.buildingId === id);
+    if (!fleet) continue;
+    // 本次即将被提前召回（正在采硅矿）的舰队按归城空闲评估；其余按当前真实状态。
+    const ready = recalled.has(id)
+      ? { ...fleet, state: 1, curGridIdx: 0, chipWar: null, targetCityId: 0, treasureLootUid: 0 }
+      : fleet;
+    // 正在采矿的那条已确认硅矿记录会随撤回结束；只忽略这条，其他待确认任务仍然阻止出征。
+    const mineKey = 'silicon:' + snapshot.worldId + ':' + fleetNumber(id);
+    const fleetKeys = recalled.has(id)
+      ? Object.fromEntries(Object.entries(worldKeys).filter(([key, record]) =>
+        !(key === mineKey && record.confirmed && record.details?.kind === 'siliconDispatch')))
+      : worldKeys;
+    if (fleetRecordReason(fleetKeys, id)) continue;
+    if (normalPossible && !fleetReason(ready, snapshot, p, true)) return true;
+    if (chasePossible && !fleetReason(ready, snapshot, { ...p, minDurabilityPercent: 0 }, true)) return true;
+  }
+  return false;
+}
+
 function openingReason(config, player, now) {
   const required = rows(config, 'ModuleOpenCfg').find(row => row.moduleId === '世界宝藏')?.playerLevel;
   const worldId = exactQuantity(player?.worldId);
@@ -702,6 +745,10 @@ export async function runTreasureLoot(client, protocol, config, player, { getSet
         if (acceleration) plan.actions.push(acceleration);
       }
     }
+    // 刷新前是否值得召回矿队：按当前万吨设置和最新记录判断，不会因旧的当前货轮列表而漏判。
+    const recallUseful = treasureRecallEligible(snapshot, getSettings(), {
+      usage: ledger.snapshot(), keys: ledger.keyRecords(), pendingFuel: pendingFuel(),
+    });
     const quotaComplete = !snapshot.reason && !snapshot.rewardStatusReason && preferences === getSettings().treasure &&
       preferences.participationMode === 'untilFull' && !preferences.chase && !preferences.recallSilicon &&
       snapshot.todayRewardTimes >= snapshot.rewardLimit && dayNumber(snapshot.now) === dayNumber(serverNow(client)) &&
@@ -710,7 +757,7 @@ export async function runTreasureLoot(client, protocol, config, player, { getSet
         return fleet && integer(fleet.state, 1) && fleet.treasureLootUid === 0 && !isTreasureReturn(fleet);
       }) && !outstandingFleets(ledger.keyRecords(), snapshot.worldId).some(([, record]) => record.details.kind.startsWith('treasure'));
     return { results, notes: plan.notes, nextRefreshTime: snapshot.nextRefreshTime, quotaComplete,
-      canPrepare: !snapshot.reason,
+      canPrepare: !snapshot.reason, recallUseful,
       miningFleetIds: snapshot.fleets.filter(isMiningSilicon).map(f => f.buildingId) };
   } finally { inFlight.delete(client); }
 }

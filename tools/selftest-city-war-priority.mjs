@@ -98,7 +98,8 @@ async function dispatchRound({ beforeWar = false, unknownCounts = false, opening
 try {
   await check('巨轮和城战按各自服务器时刻提前召回选中矿队，采矿开关关闭也可执行', async () => {
     for (const [source, scenario] of [['treasure','ready'],['cityWar','ready'],['cityWar','firstReward'],
-      ['treasure','rescheduled'], ['cityWar','disabled'], ['treasure','noTime'], ['cityWar','mining'], ['cityWar','stopDispatch']]) {
+      ['treasure','rescheduled'], ['cityWar','disabled'], ['treasure','noTime'], ['cityWar','mining'], ['cityWar','stopDispatch'],
+      ['treasure','fullStop'], ['treasure','fullAlways']]) {
       const base = Date.UTC(2026,10,20,3);
       let clock = base;
       Date.now = () => clock;
@@ -117,6 +118,10 @@ try {
         settings.cityWar.enabled = source === 'cityWar';
         settings.treasure.enabled = settings.treasure.autoJoin = source === 'treasure';
         Object.assign(settings[source], { recallSilicon: scenario !== 'disabled', recallLeadMinutes: 1, checkEverySeconds: 300, fleetIds: ['1远征船'], recallFleetIds: ['1远征船'] });
+        if (scenario === 'fullStop' || scenario === 'fullAlways') {
+          f.state.stats.todayRewardTimes = 3;
+          settings.treasure.participationMode = scenario === 'fullAlways' ? 'always' : 'untilFull';
+        }
         if (scenario === 'mining') {
           settings.silicon.enabled = settings.silicon.fleets[0].enabled = true;
           settings.fleetDispatch.priority = ['silicon','cityWar'];
@@ -159,7 +164,7 @@ try {
               Object.assign(f.state.fleets[0], { state: 1, targetGridIdx: 0, curGridIdx: 0 });
               if (scenario === 'mining') f.client.emit('message', { name: 'SCMyFleetUpdate', body: { fleets: [f.state.fleets[0]] } });
             } } });
-        const shouldRecall = ['ready','firstReward','mining'].includes(scenario);
+        const shouldRecall = ['ready','firstReward','mining','fullAlways'].includes(scenario);
         assert.deepEqual(retreats, shouldRecall ? [['1远征船', scenario === 'firstReward' ? 25000 : 10000]] : [], source + scenario);
         assert.deepEqual(positions.map(p => p.player.fleetId),
           scenario === 'stopDispatch' ? [] : shouldRecall ? ['2远征船'] : ['1远征船','2远征船']);

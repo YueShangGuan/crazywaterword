@@ -127,7 +127,7 @@ import { playerPowerText } from './opponent-power.mjs';
 import { budgetPreview, exactAutomationId, createActionGuard, nativePreferenceEnabled, needsCargoDemand, AutomationSkip } from './automation-policy.mjs';
 import { guardRuntimeActions, validateRuntimeSettings } from './settings-runtime.mjs';
 import { assertResourcesReady, resourceReadiness } from './resource-store.mjs';
-import { readTreasureLoot, planTreasureLoot, treasureAutomationEnabled } from './treasure-loot.mjs';
+import { readTreasureLoot, planTreasureLoot, treasureAutomationEnabled, treasureRecallEligible } from './treasure-loot.mjs';
 import { readCityWar, planCityWar, cityWarEnabled, cityWarReservedFleets, refreshCityWarReservations } from './city-war.mjs';
 import { readWorldOnlineReward, worldOnlineRewardKey } from './world-online-rewards.mjs';
 import { readEquipmentForge, releaseStaleEquipmentForge, forgeEnabled } from './equipment-forge.mjs';
@@ -3194,7 +3194,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
               dispatchReservationReason(client, settings, task, id, { ignoreOwners: ['cityWar'] })]));
             const plan = planTreasureLoot(snapshot, config, settings, { usage, keys: ledger.keyRecords(), pendingFuel,
               pendingDiamonds: ledger.pendingCounters().diamonds ?? 0, reservedFleetIds, unavailableFleets });
-            if (!snapshot.reason && treasureAutomationEnabled(settings) && settings.treasure.recallSilicon) {
+            if (!snapshot.reason && treasureAutomationEnabled(settings) && settings.treasure.recallSilicon &&
+                treasureRecallEligible(snapshot, settings, { usage: ledger.snapshot(), keys: ledger.keyRecords(), pendingFuel })) {
               const recall = await previewSiliconEventRecall(client, protocolFor(client), config, session.player, settings, ledger, 'treasure', snapshot.nextRefreshTime, snapshot.fleets);
               plan.actions.push(...recall.actions); plan.notes.push(...recall.notes);
             }

@@ -960,7 +960,7 @@ export async function runLoop(client, protocol, {
           rewards.observe('treasureDaily', '今日巨轮领奖次数已满', 'completed', {fleetIds:[...preferences.fleetIds]});
           rewards.defer('treasureDaily', midnight);
         }
-        const recallTimes = await prepareSiliconRecall('treasure', result.canPrepare ? result.nextRefreshTime : null, result.miningFleetIds);
+        const recallTimes = await prepareSiliconRecall('treasure', result.canPrepare && result.recallUseful ? result.nextRefreshTime : null, result.miningFleetIds);
         return [...treasureScanTimes(started, result.nextRefreshTime), ...recallTimes];
       } catch (error) { recallStarts.treasure = null; phaseFailure('world', '万吨巨轮检查', error); }
       finally { cityFuelCeiling = null; }
