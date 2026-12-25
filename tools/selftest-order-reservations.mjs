@@ -57,6 +57,20 @@ export async function testOrderReservations() {
     ] } } });
   assert.deepEqual([...filtered.reservations.resident], [['iron', 1]], '换单规则释放整单预留，合格居民单仍留料');
 
+  const topTier = fixture();
+  topTier.responses.AllItemRequest.items.push({ itemId: '半成品', num: 5 }, { itemId: '成品', num: 5 });
+  topTier.responses.OnWaterRequest.workerOrder = [
+    { index: 1, requirements: [asset('半成品', 1)] },
+    { index: 2, requirements: [asset('成品', 1)] },
+  ];
+  const topFiltered = await topTier.read({ settings: { resident: { enabled: true, skipTopTier: true } } }, protocol,
+    { tables: { ...config.tables, BuildingProduceCfg: { data: [
+      { itemId: '半成品', buildType: '材料厂', unlockLevel: 1, costItem: [] },
+      { itemId: '成品', buildType: '材料厂', unlockLevel: 2, costItem: [] },
+    ] } } });
+  assert.deepEqual([...topFiltered.reservations.resident], [['半成品', 1]],
+    '最高级材料订单不占用预留，同厂低阶材料订单仍正常预留');
+
   f.responses.OnWaterRequest.workerOrder.push(
     { index: 2, refreshTime: now + 1, requirements: [asset('fish', 1000)] },
     { index: 3, refreshTime: now - 1, requirements: [asset('fish', 1000)] },

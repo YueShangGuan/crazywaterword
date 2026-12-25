@@ -22,7 +22,7 @@ import { normalize } from './worlds.mjs';
 import { upgradeReason } from './building-upgrade-log.mjs';
 import { linkOperationResult } from './operation-log.mjs';
 import { residentFilter, residentOrderStockWarning, resourceReserve, worldPreferenceEnabled, worldActionAllowed, factoryItemSpeedEnabled, exactAutomationId, AutomationSkip, createActionGuard } from './automation-policy.mjs';
-import { cropRelatedMaterialIds, residentMaterialRule } from './resident-materials.mjs';
+import { cropRelatedMaterialIds, factoryTopTierMaterialIds, residentMaterialRule } from './resident-materials.mjs';
 import { readWeekOrder } from './activities.mjs';
 import { RESOURCE, displayMaterial } from './config.mjs';
 import { captureFarmMaterialState, farmInventory, settleFarmMaterialState } from './farm-planting.mjs';
@@ -572,6 +572,7 @@ export async function surveyWorld(client, protocol, { config = null, player = nu
     autoFarming: water.autoFarming === true,
     cropIds,
     cropRelatedIds: cropRelatedMaterialIds(config, cropIds),
+    factoryTopTierIds: factoryTopTierMaterialIds(config),
     fishingLevel: water.fishingLevel ?? null,
     salvageLevel: water.salvageLevel ?? null,
     divingLevel: water.divingLevel ?? null,
@@ -1004,6 +1005,7 @@ export function planWorld(survey, {
   };
   const countBefore = Math.max(Number(survey.orderOfTheDay?.orderNum ?? 0), Number(usage.counters?.residentOrders ?? 0));
   const cropRelatedIds = survey.cropRelatedIds ?? (survey.orders.length ? cropRelatedMaterialIds(config, survey.cropIds) : null);
+  const factoryTopTierIds = survey.factoryTopTierIds ?? factoryTopTierMaterialIds(config);
   const residentSteps = [];
   let residentPlanned = 0;
   // 先给本轮可交的订单分配库存和次数，再用剩余额度决定哪些槽位需要换单。
@@ -1032,12 +1034,13 @@ export function planWorld(survey, {
       return;
     }
     // 禁用材料和农作物能从订单本身确定；判断缺料才需要可靠的库存及预留。
-    if (survey.orderCheckError && !residentMaterialRule(settings?.resident, order.requirements, cropRelatedIds, null)) {
+    if (survey.orderCheckError && !residentMaterialRule(settings?.resident, order.requirements, cropRelatedIds, null,
+      factoryTopTierIds)) {
       decision('unknown', survey.orderCheckError);
       return;
     }
     const available = id => Math.max(0, free(id) + lendable(id));
-    const filter = residentFilter(order, { ...survey, available, cropRelatedIds,
+    const filter = residentFilter(order, { ...survey, available, cropRelatedIds, factoryTopTierIds,
       orderOfTheDay: { ...survey.orderOfTheDay, orderNum: countBefore + residentPlanned } }, settings, usage);
     if (filter) {
       if (readyOnly) return;

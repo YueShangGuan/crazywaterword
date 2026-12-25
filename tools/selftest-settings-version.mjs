@@ -966,6 +966,7 @@ try {
       expected.alliance.memberIds = [];
       expected.alliance.askOutstanding = 0;
       Object.assign(expected.factory,{strategy:'smart',simulatedTargets:[],refillRules:[],refillSpeedUp:false});
+      expected.resident.skipTopTier = false;
       for (const fleet of expected.silicon.fleets) Object.assign(fleet, { huntPlayerIds: [], safePlayerIds: [] });
       expected.silicon.seniorOnlyAfter = 0;
       Object.assign(expected.silicon, { fallbackEnabled: false, fallbackReserveMinutes: 0, fallbackRetreatLow: false, fallbackTiers: ['PURPLE', 'BLUE'] });

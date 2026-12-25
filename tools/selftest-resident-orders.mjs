@@ -81,6 +81,7 @@ export async function testResidentOrders() {
   await testManualResidentOrder();
   await testDeliveryBeforeReroll();
   await testMaterialRerolls();
+  await testTopTierMaterialRerolls();
   await testActualShortages();
   await testWeeklyPriority();
   const client = mock();
@@ -199,6 +200,42 @@ async function testMaterialRerolls() {
   client.onWater[0] = { index: 1, workerId: 88, requirements: [{ id: '卷纸', num: 1 }] };
   client.otherStock.find(item => item.itemId === '卷纸').num = 1;
   assert.equal((await read()).orderDecisions[0].status, 'ready', '服务器换出新订单后立即重新判断');
+}
+
+async function testTopTierMaterialRerolls() {
+  const client = mock();
+  client.weekly = 0;
+  const cfg = { ...config, tables: { ...config.tables, BuildingProduceCfg: { data: [
+    { itemId: '烤鱼', buildType: '食品厂', unlockLevel: 1, produceTime: 60, costItem: [] },
+    { itemId: '面包', buildType: '食品厂', unlockLevel: 2, produceTime: 60, costItem: [] },
+    { itemId: '蛋糕', buildType: '食品厂', unlockLevel: 2, produceTime: 60, costItem: [] },
+    { itemId: '布匹', buildType: '材料厂', unlockLevel: 1, produceTime: 60, costItem: [] },
+    { itemId: '齿轮', buildType: '材料厂', unlockLevel: 9, produceTime: 60, costItem: [] },
+  ] } } };
+  const items = ['烤鱼', '面包', '蛋糕', '布匹', '齿轮'];
+  client.otherStock = items.map(itemId => ({ itemId, num: 5 }));
+  client.onWater = items.map((id, i) => ({ index: i + 1, requirements: [{ id, num: 1 }] }));
+  const settings = defaultSettings();
+  settings.loop.world = settings.resident.enabled = true;
+  const player = client.player;
+  const read = async () => planWorld(await surveyWorld(client, protocol, { config: cfg, player }), { config: cfg, settings });
+  const stocked = await read();
+  assert.deepEqual(stocked.actions.map(step => [step.kind, step.body.index]),
+    items.map((_, i) => ['finishOrder', i + 1]), '未开启时全部现货单可交付');
+  settings.resident.skipTopTier = true;
+  const plan = await read();
+  assert.deepEqual(plan.actions.map(step => [step.materialRule ?? step.kind, step.body.index]), [
+    ['finishOrder', 1], ['finishOrder', 4], ['skipTopTier', 2], ['skipTopTier', 3], ['skipTopTier', 5],
+  ], '只跳过每个工厂解锁等级最高的产物，同级并列都命中，低阶产物仍可交');
+  assert.deepEqual(plan.orderDecisions.map(row => row.status), ['ready', 'reroll', 'reroll', 'ready', 'reroll']);
+  assert.deepEqual(plan.demands, [], '命中工厂最高级材料时整单都不参与排产');
+  client.itemReply = Error('仓库暂未同步');
+  const unread = await read();
+  assert.deepEqual(unread.orderDecisions.map(row => row.status), ['unknown', 'reroll', 'reroll', 'unknown', 'reroll'],
+    '规则只依赖配置与订单需求，无法读取库存时仍能跳过最高级材料');
+  delete client.itemReply;
+  settings.resident.skipTopTier = false;
+  assert.equal((await read()).actions.filter(step => step.kind === 'finishOrder').length, 5, '关闭后恢复原有资格');
 }
 
 async function testManualResidentOrder() {

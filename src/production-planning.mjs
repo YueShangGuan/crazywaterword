@@ -6,7 +6,7 @@ import { createProductionTiming } from './production-timing.mjs';
 import { productionDemandConsumes, resourceReserve, worldPreferenceEnabled } from './automation-policy.mjs';
 import { activityProductionEnabled } from './activity-automation.mjs';
 import { createProductionEligibility } from './production-eligibility.mjs';
-import { cropRelatedMaterialIds, residentMaterialRule, residentMaterialReasons } from './resident-materials.mjs';
+import { cropRelatedMaterialIds, factoryTopTierMaterialIds, residentMaterialRule, residentMaterialReasons } from './resident-materials.mjs';
 import { displayBuilding } from './world.mjs';
 
 const rows = (config, key) => config?.tables?.[key]?.data ?? [];
@@ -80,6 +80,7 @@ export function buildProductionModel(snapshot, config, settings, { pendingMateri
   const factoryConfigs = new Map(rows(config, 'BuildingProduceCfg').map(recipe => [recipe.itemId, recipe]));
   const cropConfigs = new Map(rows(config, 'FarmlandPlantCfg').map(recipe => [recipe.id, recipe]));
   const cropRelatedIds = cropRelatedMaterialIds(config, cropConfigs.keys());
+  const factoryTopTierIds = factoryTopTierMaterialIds(config);
   const factoryMachines = new Map();
   const uncertainSupply = new Map();
   const nativeReceipts = worldPreferenceEnabled(settings, 'gainFactory');
@@ -166,7 +167,7 @@ export function buildProductionModel(snapshot, config, settings, { pendingMateri
       return false;
     }
     const rule = order.source === 'resident' && residentMaterialRule(settings.resident, order.requirements, cropRelatedIds,
-      (snapshot.inventoryKnown ?? snapshot.complete) ? available : null);
+      (snapshot.inventoryKnown ?? snapshot.complete) ? available : null, factoryTopTierIds);
     if (rule) {
       skippedOrders.set(order.id, [{ reason: residentMaterialReasons[rule] }]);
       return false;

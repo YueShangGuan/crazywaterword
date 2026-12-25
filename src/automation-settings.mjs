@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS = {
   farm: { enabled: false, harvest: false, autoPlant: false, customPlant: false, crops: [], speedUp: false },
   // 总开关与细项独立保存；开启总开关不会开启任何细项。
   gather: { enabled: false, fishing: false, fishBook: false, floaters: false, antiqueFloaters: false, continueWhenFull: false, diving: false, keyOpen: false, salvage: false, upgradeFishing: false, upgradeDiving: false, upgradeSalvage: false, targetLevel: 2 },
-  resident: { enabled: false, skipCrops: false, skipProduction: false, blockedMaterials: [], minExp: 0, minGold: 0, dailyCap: 0, rewards: false, reroll: false },
+  resident: { enabled: false, skipCrops: false, skipProduction: false, skipTopTier: false, blockedMaterials: [], minExp: 0, minGold: 0, dailyCap: 0, rewards: false, reroll: false },
   cargo: { enabled: false, dailyLoadLimit: 0 },
   events: { enabled: false, otherOption: 1 },
   pet: { release: false, releaseQualities: [], enabled: false, claim: false, breed: false, species: [], quality: 'BLUE', universal: false, feed: false, advance: false,
@@ -499,6 +499,10 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
     if (!missing.length) continue;
     input = { ...input, [group]: { ...input[group] } };
     for (const field of missing) input[group][field] = DEFAULT_SETTINGS[group][field];
+  }
+  // 跳过工厂最高级材料是后加开关；旧存档与旧页面缺少时补关闭，显式选择保持原样。
+  if (plain(input?.resident) && !Object.hasOwn(input.resident, 'skipTopTier')) {
+    input = { ...input, resident: { ...input.resident, skipTopTier: DEFAULT_SETTINGS.resident.skipTopTier } };
   }
   const errors = Object.create(null);
   const output = defaultSettings();

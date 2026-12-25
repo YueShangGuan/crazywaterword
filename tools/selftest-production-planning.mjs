@@ -52,6 +52,26 @@ test('居民材料规则逐单过滤，共享现货只够一单，待收成品�
   assert.deepEqual(result.timeline.filter(job => job.kind === 'production'), []);
 });
 
+test('居民订单含工厂最高级材料时整单跳过，不为其排产或预留库存', () => {
+  const { snapshot, settings, plan } = fixture();
+  const localConfig = { ...config, tables: { ...config.tables, BuildingProduceCfg: table([
+    { itemId: '面包', buildType: '食品厂', unlockLevel: 2, produceTime: 60, costItem: [['小麦', 1]] },
+    { itemId: '蛋糕', buildType: '食品厂', unlockLevel: 1, produceTime: 60, costItem: [['小麦', 1]] },
+  ]) } };
+  snapshot.recipes[0].unlockLevel = 2;
+  snapshot.recipes.push({ ...snapshot.recipes[0], id: '蛋糕', productId: '蛋糕', unlockLevel: 1 });
+  snapshot.orders = ['面包', '蛋糕'].map((id, i) => ({
+    id: 'resident:' + i, source: 'resident', kind: 'order', metadata: { enabled: true },
+    requirements: [{ id, num: 1 }],
+  }));
+  Object.assign(settings.resident, { enabled: true, skipTopTier: true });
+  settings.factory.demandPriority = ['resident'];
+  const result = planProduction(snapshot, localConfig, settings);
+  assert.deepEqual(result.orders.map(order => order.skipped), [true, false], '最高级整单跳过，低阶仍保留');
+  assert.deepEqual(result.timeline.filter(job => job.kind === 'production').map(job => job.itemId), ['蛋糕'],
+    '最高级材料订单不排产，同厂低阶材料订单继续排产');
+});
+
 {
   const {snapshot,settings} = fixture();
   const recipes = ['爆米花','酒精'].map((id,i) => ({itemId:id,buildType:'食品厂',unlockLevel:1,produceTime:i ? 15 : 50,costItem:[['小麦',1]]}));
