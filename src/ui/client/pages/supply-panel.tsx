@@ -1,4 +1,9 @@
-import { Package, RefreshCw, SlidersHorizontal } from "lucide-react";
+import {
+  Package,
+  RefreshCw,
+  SlidersHorizontal,
+  WandSparkles,
+} from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "../../badge";
 import { Button } from "../../button";
@@ -28,6 +33,7 @@ import {
   inventoryAttrFacets,
   matchesInventoryAttr,
 } from "../lib/inventory-filter";
+import { SupplyBatchDialog } from "./supply-batch-dialog";
 import styles from "./supply-panel.module.css";
 
 const QUALITY_LABEL: Record<string, string> = {
@@ -793,6 +799,7 @@ export function SupplyPanel({ account }: { account: string }) {
   const [removeAction, setRemoveAction] = useState<
     { kind: "one"; uid: string } | { kind: "all"; heroId: string } | null
   >(null);
+  const [batchOpen, setBatchOpen] = useState(false);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 账号变化由外层 key 重挂载，这里只跟随手动刷新
   useEffect(() => {
@@ -1059,19 +1066,30 @@ export function SupplyPanel({ account }: { account: string }) {
             每个英雄有 6×6 个补给格；补给造型由 3 或 4 格组成，不能旋转。
           </CardDescription>
           <CardAction>
-            <NativeSelect
-              aria-label="选择英雄"
-              value={selectedHero?.heroId ?? ""}
-              disabled={!sortedHeroes.length}
-              onChange={(event) => setHeroId(event.target.value)}
-            >
-              {sortedHeroes.map((hero) => (
-                <option key={hero.heroId} value={hero.heroId}>
-                  {hero.name}
-                  {hero.occupied > 0 ? `（已用 ${hero.occupied} 格）` : ""}
-                </option>
-              ))}
-            </NativeSelect>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <NativeSelect
+                aria-label="选择英雄"
+                value={selectedHero?.heroId ?? ""}
+                disabled={!sortedHeroes.length}
+                onChange={(event) => setHeroId(event.target.value)}
+              >
+                {sortedHeroes.map((hero) => (
+                  <option key={hero.heroId} value={hero.heroId}>
+                    {hero.name}
+                    {hero.occupied > 0 ? `（已用 ${hero.occupied} 格）` : ""}
+                  </option>
+                ))}
+              </NativeSelect>
+              <Button
+                type="button"
+                size="sm"
+                disabled={loading || !heroes.length}
+                onClick={() => setBatchOpen(true)}
+              >
+                <WandSparkles aria-hidden="true" />
+                一键补给
+              </Button>
+            </div>
           </CardAction>
         </CardHeader>
         <CardContent>
@@ -1404,6 +1422,18 @@ export function SupplyPanel({ account }: { account: string }) {
           confirmLabel="全部取下"
           onConfirm={confirmRemove}
           onClose={() => setRemoveAction(null)}
+        />
+      )}
+      {batchOpen && (
+        <SupplyBatchDialog
+          account={account}
+          onClose={() => setBatchOpen(false)}
+          onExecuted={(next) => {
+            if (!next) return;
+            setRows(next.rows);
+            setHeroes(next.heroes);
+            setAttrNotes(next.attrNotes);
+          }}
         />
       )}
     </div>

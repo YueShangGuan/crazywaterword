@@ -12,7 +12,18 @@ const originalPack = process.env.CW_CONFIG_PACK;
 Date.now = () => Date.parse('2026-11-12T12:00:00+08:00');
 process.env.CW_DATA_DIR = directory;
 process.env.CW_CONFIG_PACK = path.join(directory, 'config.json');
-fs.writeFileSync(process.env.CW_CONFIG_PACK, '[]');
+fs.writeFileSync(process.env.CW_CONFIG_PACK, JSON.stringify([[
+  [0, 'YuanDanFoodCfg', { data: [
+    { id: 1, name: '推荐菜', ingredients: [['活动26双旦_面粉', 1], ['活动26双旦_鲍鱼', 1]] },
+    { id: 2, name: '普通菜', ingredients: [['活动26双旦_玉米', 1]] },
+  ] }],
+  [0, 'ItemCfg', { data: [
+    { id: '活动26双旦_面粉', show_name: '面粉' },
+    { id: '活动26双旦_鲍鱼', show_name: '鲍鱼' },
+    { id: '活动26双旦_玉米', show_name: '玉米' },
+  ] }],
+  [0, 'ModuleOpenCfg', { data: [{ moduleId: '联盟', playerLevel: 1 }] }],
+]]));
 
 const { saveStore } = await import('../src/accounts.mjs');
 const { createConsole } = await import('../src/server.mjs');
@@ -477,6 +488,111 @@ try {
       assert.equal(session.loop.tasks.doubleDanMakeWish, false);
     } finally {
       session.client = previousClient;
+    }
+  });
+
+  await test('双旦美食做菜目标按账号保存、校验并清除待检查时间', async () => {
+    const account = 'activity-default', session = app.sessions.get(account);
+    const previousClient = session.client;
+    const client = new EventEmitter();
+    Object.assign(client, { connected: false, stop() {}, request() { throw Error('设置操作不可发送游戏请求'); } });
+    session.client = client;
+    const schedule = rewardSchedule(client);
+    schedule.defer('doubleDanMakeFood', schedule.now() + 3600);
+    try {
+      const before = ok(await api('activities/catalog', null, account));
+      assert.equal(before.doubleDanFoodTarget, 'none');
+      const invalid = await api('loop/double-dan-food-target', { doubleDanFoodTarget: '999' }, account);
+      assert.equal(invalid.status, 400);
+      assert.equal(schedule.due('doubleDanMakeFood'), false, '非法目标不清除待检查时间');
+      const saved = ok(await api('loop/double-dan-food-target', { doubleDanFoodTarget: 'daily' }, account));
+      assert.equal(saved.doubleDanFoodTarget, 'daily');
+      assert.equal(schedule.due('doubleDanMakeFood'), true, '目标变化后立即允许重新检查');
+      assert.equal(session.preferences.schedule.doubleDanMakeFood, true);
+      assert.equal(session.loop.tasks.doubleDanMakeFood, true);
+      assert.equal(ok(await api('activities/catalog', null, account)).doubleDanFoodTarget, 'daily');
+      assert.equal(ok(await api('activities/catalog', null, 'event-b')).doubleDanFoodTarget, 'none', '账号之间互不影响');
+      const none = ok(await api('loop/double-dan-food-target', { doubleDanFoodTarget: 'none' }, account));
+      assert.equal(none.doubleDanFoodTarget, 'none');
+      assert.equal(session.preferences.schedule.doubleDanMakeFood, false);
+      assert.equal(session.loop.tasks.doubleDanMakeFood, false);
+    } finally {
+      session.client = previousClient;
+    }
+  });
+
+  await test('双旦美食食材互助按账号保存、校验并清除待检查时间', async () => {
+    const account = 'activity-default', session = app.sessions.get(account);
+    const previousClient = session.client;
+    const client = new EventEmitter();
+    Object.assign(client, { connected: false, stop() {}, request() { throw Error('设置操作不可发送游戏请求'); } });
+    session.client = client;
+    const schedule = rewardSchedule(client);
+    schedule.defer('doubleDanFoodAid', schedule.now() + 3600);
+    try {
+      const before = ok(await api('activities/catalog', null, account));
+      assert.deepEqual(before.doubleDanFoodAid, { requestMaterial: '', requestCount: 10, helpMode: 'all', helpCount: 20, helpMembers: [] });
+      assert(before.doubleDanFoodMaterials.some(item => item.value === '活动26双旦_面粉' && item.label));
+      const base = { requestMaterial: '活动26双旦_面粉', requestCount: 3, helpMode: 'selected', helpCount: 5, helpMembers: ['9001'] };
+      for (const bad of [
+        { ...base, requestMaterial: '不存在' },
+        { ...base, requestCount: 11 },
+        { ...base, helpMode: 'x' },
+        { ...base, helpCount: -1 },
+        { ...base, helpMembers: ['abc'] },
+        { ...base, helpMembers: ['9001', '9001'] },
+      ]) {
+        const result = await api('loop/double-dan-food-aid', bad, account);
+        assert.equal(result.status, 400);
+      }
+      assert.equal(schedule.due('doubleDanFoodAid'), false, '非法配置不清除待检查时间');
+      const saved = ok(await api('loop/double-dan-food-aid', base, account));
+      assert.deepEqual(saved.doubleDanFoodAid, base);
+      assert.equal(schedule.due('doubleDanFoodAid'), true, '配置变化后立即允许重新检查');
+      const catalog = ok(await api('activities/catalog', null, account));
+      assert.deepEqual(catalog.doubleDanFoodAid, base);
+      assert.equal(ok(await api('activities/catalog', null, 'event-b')).doubleDanFoodAid.helpCount, 20, '账号之间互不影响');
+    } finally {
+      session.client = previousClient;
+    }
+  });
+
+  await test('美食食材互助读取盟友、食材与今日求助次数', async () => {
+    const account = 'activity-default', session = app.sessions.get(account);
+    const previousClient = session.client, previousPlayer = session.player;
+    const now = Math.floor(Date.now() / 1000);
+    const client = new EventEmitter();
+    const festival = {
+      type: '双旦活动', activityId: 20261201,
+      startTime: now - 3600, endTime: now + 3600, openTime: now - 3600, closeTime: now + 3600,
+      subActivity: [{ subActivityType: 21, openTime: now - 3600, closeTime: now + 3600,
+        foodDetail: { dailyAid: 2, dailyAskLimit: 10 } }],
+    };
+    Object.assign(client, {
+      connected: true, serverClockOffsetMs: 0, stop() {}, festivals: [festival],
+      async request(name) {
+        if (name === 'GuildInfoRequest') return { guild: { guildId: '123', name: '测试联盟', level: 1, memberCount: 1 } };
+        if (name === 'GuildMemberRequest') return {
+          titleList: [{ guildTitle: 2, members: [{ playerId: '9001', nickname: '盟友甲', power: 123 }] }], total: 1,
+        };
+        if (name === 'QueryFoodDetailRequest') return { detail: festival.subActivity[0].foodDetail };
+        throw Error('未预期请求 ' + name);
+      },
+    });
+    session.client = client;
+    session.player = { ...(previousPlayer ?? {}), playerId: '9007199254740993', worldId: '1001001', guildId: '123', level: 60 };
+    try {
+      const data = ok(await api('activities/food-aid-options', null, account));
+      assert.equal(data.members.length, 1);
+      assert.equal(data.members[0].id, '9001');
+      assert.equal(data.members[0].name, '盟友甲');
+      assert(data.materials.some(item => item.id === '活动26双旦_面粉' && item.name === '面粉'));
+      assert.equal(data.askUsed, 2);
+      assert.equal(data.askLimit, 10);
+      assert.equal(data.helpUsed, 0);
+    } finally {
+      session.client = previousClient;
+      session.player = previousPlayer;
     }
   });
 

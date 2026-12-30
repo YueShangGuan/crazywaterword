@@ -8,6 +8,9 @@ const activityOwnedSettings = new Set(['weekOrder.enabled', 'schedule.weekOrderS
   'schedule.beautyVotes', 'schedule.beautyGift',
   'schedule.doubleDanSign', 'schedule.doubleDanActive', 'schedule.doubleDanDeal', 'schedule.doubleDanKoi',
   'schedule.doubleDanParty', 'schedule.doubleDanPartyPass', 'schedule.doubleDanWish', 'schedule.doubleDanMakeWish', 'schedule.doubleDanPlant',
+  'schedule.doubleDanMakeFood', 'schedule.doubleDanFeastPack', 'schedule.doubleDanFoodPass', 'schedule.doubleDanFoodScore', 'schedule.doubleDanFeastDeal',
+  'schedule.doubleDanFoodAid',
+  'eventActions.doubleDanFoodTarget',
   'activityAutomation.doubleDan', 'activityAutomation.doubleDanBasketOrders',
   'heroRaid.enabled', 'heroRaid.challenge', 'heroRaid.retryTimes', 'heroRaid.orders', 'heroRaid.lottery', 'heroRaid.rewards']);
 const baseFamilies = [

@@ -63,7 +63,8 @@ import { createPirateAdvanceTask } from './pirate-advance.mjs';
 import { automationControlView, setAutomationControl } from './automation-controls.mjs';
 import { activityAvailability, isActivityTaskAvailable } from './activity-availability.mjs';
 import { activityAutomationFields, activityAutomationSettingFields, activityAutomationControl } from './activity-automation.mjs';
-import { doubleDanWishTargetLabels } from './double-dan-tasks.mjs';
+import { doubleDanFoodIngredientIds, doubleDanFoodTargetLabels, doubleDanTaskGroups, doubleDanWishTargetLabels } from './double-dan-tasks.mjs';
+import { readFoodAidOptions } from './double-dan-activities.mjs';
 import http from 'node:http';
 import { setTimeout as recoveryWait } from 'node:timers/promises';
 import fs from 'node:fs';
@@ -1251,6 +1252,19 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       compassSpinCount: current.settings.eventActions.compassDrawCount,
       compassSpinEditable: !session.preferences,
       doubleDanWishTarget: current.settings.eventActions.doubleDanWishTarget,
+      doubleDanFoodTarget: current.settings.eventActions.doubleDanFoodTarget,
+      doubleDanFoodAid: {
+        requestMaterial: current.settings.eventActions.doubleDanFoodRequestMaterial,
+        requestCount: current.settings.eventActions.doubleDanFoodRequestCount,
+        helpMode: current.settings.eventActions.doubleDanFoodHelpMode,
+        helpCount: current.settings.eventActions.doubleDanFoodHelpCount,
+        helpMembers: current.settings.eventActions.doubleDanFoodHelpMembers,
+      },
+      doubleDanFoodMaterials: (() => {
+        const config = loadConfigSafe({ allowStale: true });
+        return doubleDanFoodIngredientIds(config).map(value => ({ value, label: displayMaterial(config, value) }));
+      })(),
+      doubleDanGroups: doubleDanTaskGroups,
       serverNow: (Date.now() + (session.client?.serverClockOffsetMs || 0)) / 1000,
     };
   }
@@ -4212,7 +4226,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
           : await client.chat.read(parsed.searchParams.get('channel'), peerId, schedule, current));
         return;
       }
-      const supplyWrite = ['POST /api/supplies/place', 'POST /api/supplies/take-off', 'POST /api/supplies/take-off-all'];
+      const supplyWrite = ['POST /api/supplies/place', 'POST /api/supplies/take-off', 'POST /api/supplies/take-off-all',
+        'POST /api/supplies/batch/plan', 'POST /api/supplies/batch/execute'];
       if (route === 'GET /api/supplies' || supplyWrite.includes(route)) {
         const id = parsed.searchParams.get('account');
         if (!id) throw Error('请选择补给账号');
@@ -4224,21 +4239,30 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             throw Error('请先连接当前账号，再使用补给');
         };
         current();
-        client.supplies ??= createGameSupplies(client, { config: loadConfigSafe({ allowStale: true }) });
+        const freshSupplies = () => createGameSupplies(client, {
+          config: loadConfigSafe({ allowStale: true }), heroAvatar: heroIcon,
+        });
+        client.supplies ??= freshSupplies();
         res.setHeader('cache-control', 'no-store');
         if (route === 'GET /api/supplies') {
           json(await client.supplies.read(work => readJob(session, work, { recoverFormation: false }), current));
           return;
         }
         const payload = jsonBody();
+        if (route === 'POST /api/supplies/batch/plan') {
+          json(await freshSupplies().preview(payload, work => readJob(session, work, { recoverFormation: false }), current));
+          return;
+        }
         needConfirm(payload);
         const work = label => item => enqueue(session, item, label, { recoverFormation: false });
         if (route === 'POST /api/supplies/place') {
           json(await client.supplies.place(payload, work('摆放补给'), current));
         } else if (route === 'POST /api/supplies/take-off') {
           json(await client.supplies.takeOff(payload, work('取下补给'), current));
-        } else {
+        } else if (route === 'POST /api/supplies/take-off-all') {
           json(await client.supplies.takeOffAll(payload, work('全部取下补给'), current));
+        } else {
+          json(await freshSupplies().execute(payload, work('执行一键补给'), current));
         }
         return;
       }
@@ -4652,6 +4676,14 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
             emit(session, 'warn', '保存活动目录失败：' + error.message);
           }
           return Object.assign(view, activityCatalogView(session, activities));
+        }, { read: true }));
+        return;
+      }
+      if (route === 'GET /api/activities/food-aid-options') {
+        const { account, session } = scoped_(parsed);
+        json(await progressionJob(session, account, route, null, async client => {
+          const data = await readFoodAidOptions(client, loadConfigSafe(), session.player);
+          return { ...data, helpUsed: usageFor(session).snapshot().counters.doubleDanFoodAidHelps ?? 0 };
         }, { read: true }));
         return;
       }
@@ -5717,6 +5749,64 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
         json({ doubleDanWishTarget });
         return;
       }
+      if (route === 'POST /api/loop/double-dan-food-target') {
+        const { session } = scoped_(parsed);
+        const { doubleDanFoodTarget } = jsonBody();
+        if (typeof doubleDanFoodTarget !== 'string' || !Object.hasOwn(doubleDanFoodTargetLabels, doubleDanFoodTarget)) {
+          throw new Error('请选择有效的双旦美食做菜目标');
+        }
+        const current = settingsView(session);
+        const next = structuredClone(current.settings);
+        next.eventActions.doubleDanFoodTarget = doubleDanFoodTarget;
+        next.schedule.doubleDanMakeFood = doubleDanFoodTarget !== 'none';
+        adoptPreferences(session, saveAutomationSettings(session.id, next,
+          { revision: current.revision, catalog: settingsCatalog(loadConfigSafe()) }));
+        if (session.client) rewardSchedule(session.client).clearTask('doubleDanMakeFood');
+        emit(session, 'info', '双旦美食做菜目标已保存：' + doubleDanFoodTargetLabels[doubleDanFoodTarget]);
+        json({ doubleDanFoodTarget });
+        return;
+      }
+      if (route === 'POST /api/loop/double-dan-food-aid') {
+        const { session } = scoped_(parsed);
+        const body = jsonBody();
+        const config = loadConfigSafe();
+        const { requestMaterial, requestCount, helpMode, helpCount, helpMembers } = body;
+        if (typeof requestMaterial !== 'string' || requestMaterial.length > 120) {
+          throw new Error('请选择有效的双旦美食求助材料');
+        }
+        if (requestMaterial && !doubleDanFoodIngredientIds(config).includes(requestMaterial)) {
+          throw new Error('求助材料不在当前活动食材范围内');
+        }
+        if (!Number.isSafeInteger(requestCount) || requestCount < 0 || requestCount > 10) {
+          throw new Error('求助次数必须是 0 到 10 的整数');
+        }
+        if (helpMode !== 'all' && helpMode !== 'selected') throw new Error('请选择有效的帮助对象');
+        if (!Number.isSafeInteger(helpCount) || helpCount < 0 || helpCount > 99) {
+          throw new Error('帮助次数必须是 0 到 99 的整数');
+        }
+        if (!Array.isArray(helpMembers) || helpMembers.length > 100
+          || helpMembers.some(id => typeof id !== 'string' || exactAutomationId(id) !== id)
+          || new Set(helpMembers).size !== helpMembers.length) {
+          throw new Error('请选择有效的指定盟友');
+        }
+        const current = settingsView(session);
+        const next = structuredClone(current.settings);
+        next.eventActions.doubleDanFoodRequestMaterial = requestMaterial;
+        next.eventActions.doubleDanFoodRequestCount = requestCount;
+        next.eventActions.doubleDanFoodHelpMode = helpMode;
+        next.eventActions.doubleDanFoodHelpCount = helpCount;
+        next.eventActions.doubleDanFoodHelpMembers = [...helpMembers];
+        adoptPreferences(session, saveAutomationSettings(session.id, next,
+          { revision: current.revision, catalog: settingsCatalog(config) }));
+        if (session.client) rewardSchedule(session.client).clearTask('doubleDanFoodAid');
+        emit(session, 'info', '双旦美食食材互助设置已保存：求助材料 '
+          + (requestMaterial ? displayMaterial(config, requestMaterial) : '按推荐菜缺料')
+          + '，求助次数 ' + requestCount + '，帮助对象 '
+          + (helpMode === 'selected' ? '指定盟友 ' + helpMembers.length + ' 位' : '全部盟友')
+          + '，帮助次数 ' + helpCount);
+        json({ doubleDanFoodAid: { requestMaterial, requestCount, helpMode, helpCount, helpMembers: [...helpMembers] } });
+        return;
+      }
       if (route === 'POST /api/loop/control') {
         const payload=jsonBody();needConfirm(payload);const {session}=scoped_(parsed);
         const current=settingsView(session);
@@ -5758,7 +5848,9 @@ export function createConsole({ host = '127.0.0.1', port = 17321, onLog, recover
       json({ error: 'not found' }, 404);
     } catch (error) {
       const entry = emit(scoped, 'error', (operationLabels[parsed.pathname] ?? '控制台操作') + '失败：' + error.message, { diagnostic: route });
-      json({ error: error.message, ...(error.fields ? { fields: error.fields } : {}), log: entry }, 400);
+      json({ error: error.message, ...(error.code ? { code: error.code } : {}),
+        ...(error.fields ? { fields: error.fields } : {}), log: entry },
+      Number.isInteger(error.status) ? error.status : 400);
     } finally {
       releaseWrite?.();
       if (scoped && scoped.busy === route) scoped.busy = null;

@@ -1,4 +1,4 @@
-import { DOUBLE_DAN_TYPE, STOCKING_LIMIT_TYPE, doubleDanTaskAlternatives, doubleDanTaskKeys } from './double-dan-tasks.mjs';
+import { DOUBLE_DAN_TYPE, STOCKING_LIMIT_TYPE, doubleDanTaskAlternatives, doubleDanTaskInstance, doubleDanTaskKeys } from './double-dan-tasks.mjs';
 
 // 官方 2026-11-04 活动预告：联动执行活动截至 11-11，满减商店另至 11-13。
 // https://game.xiaomi.com/viewpoint/1672495402_1793764138459_100
@@ -80,9 +80,10 @@ function hasOpenDoubleDan(client, taskKey, alternatives, now) {
   return (Array.isArray(client?.festivals) ? client.festivals : []).some(row => {
     if (row?.type !== DOUBLE_DAN_TYPE) return false;
     const subs = Array.isArray(row.subActivity) ? row.subActivity : [];
+    const instanceId = doubleDanTaskInstance[taskKey];
     const openTypes = new Set(subs.filter(sub => {
       if (!sub || typeof sub !== 'object') return false;
-      if (taskKey === 'doubleDanWish' && integer(sub.instanceId) !== 1) return false;
+      if (instanceId !== undefined && integer(sub.instanceId) !== instanceId) return false;
       const window = festivalTaskWindow(row, sub);
       return window && window.startTime <= now && now < window.endTime;
     }).map(sub => integer(sub.subActivityType)));
@@ -169,9 +170,10 @@ export function nextActivityBoundary(client, enabled = () => true, after = Date.
       for (const [key, rule] of doubleDanRules) {
         if (!enabled(key)) continue;
         const types = new Set(rule.alternatives.flat());
+        const instanceId = doubleDanTaskInstance[key];
         for (const sub of subs) {
           if (!types.has(integer(sub?.subActivityType))) continue;
-          if (key === 'doubleDanWish' && integer(sub?.instanceId) !== 1) continue;
+          if (instanceId !== undefined && integer(sub?.instanceId) !== instanceId) continue;
           const window = festivalTaskWindow(row, sub, key);
           if (window) add(window.startTime, window.endTime);
         }

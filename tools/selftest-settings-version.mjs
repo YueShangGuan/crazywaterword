@@ -957,10 +957,17 @@ try {
       expected.schedule.expeditionFinalReward = false;
       Object.assign(expected.schedule, { doubleDanSign: false, doubleDanActive: false, doubleDanDeal: false,
         doubleDanKoi: false, doubleDanParty: false, doubleDanPartyPass: false, doubleDanWish: false,
-        doubleDanMakeWish: false, doubleDanPlant: false });
+        doubleDanMakeWish: false, doubleDanPlant: false,
+        doubleDanMakeFood: false, doubleDanFeastPack: false, doubleDanFoodPass: false, doubleDanFoodScore: false,
+        doubleDanFeastDeal: false, doubleDanFoodAid: false });
       expected.activityAutomation.doubleDan = false;
       expected.activityAutomation.doubleDanBasketOrders = false;
       expected.eventActions.doubleDanWishTarget = 'none';
+      expected.eventActions.doubleDanFoodTarget = 'none';
+      Object.assign(expected.eventActions, {
+        doubleDanFoodRequestMaterial: '', doubleDanFoodRequestCount: 10, doubleDanFoodHelpMode: 'all',
+        doubleDanFoodHelpCount: 20, doubleDanFoodHelpMembers: [],
+      });
       expected.lineups.mainlinePresetIds = [];
       Object.assign(expected.weeklyActivity, { antiqueRecruitTickets: false, antiqueTicketLimit: 0 });
       expected.museum.targetFragments = [];

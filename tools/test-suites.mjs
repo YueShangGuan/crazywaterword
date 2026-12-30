@@ -402,4 +402,5 @@ export const browserTests = {
   'weekly-activity': 'tools/selftest-weekly-activity-browser.mjs',
   'dispatch-order': 'tools/selftest-dispatch-order-browser.mjs',
   'ledger-recovery': 'tools/selftest-ledger-recovery-browser.mjs',
+  'supply-batch': 'tools/selftest-supply-batch-browser.mjs',
 };

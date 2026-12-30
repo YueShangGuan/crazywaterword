@@ -6,7 +6,10 @@ import { claimOnce } from './extra-free-rewards.mjs';
 import { adAccess, takeAdSlot, prepareAd, coolAd, AD_PACED_REASON, AD_NOT_FINISHED_REASON, AD_PAUSED_REASON } from './ad-shop.mjs';
 import { rowsForSeason, seasonOf } from './season-config.mjs';
 import { festivalTaskWindow } from './activity-availability.mjs';
-import { DOUBLE_DAN_TYPE, STOCKING_CROP_ID, STOCKING_SEED_ID, doubleDanWishTargetLabels, doubleDanWishTargets } from './double-dan-tasks.mjs';
+import { displayMaterial } from './config.mjs';
+import { readGuildMembers } from './guild.mjs';
+import { DOUBLE_DAN_TYPE, STOCKING_CROP_ID, STOCKING_SEED_ID, doubleDanFoodIngredientIds, doubleDanFoodTargetLabels,
+  doubleDanFoodTargets, doubleDanWishTargetLabels, doubleDanWishTargets } from './double-dan-tasks.mjs';
 import { farmInventory } from './farm-planting.mjs';
 import { claimPass } from './seasonal-activities.mjs';
 import { normalize } from './worlds.mjs';
@@ -146,9 +149,10 @@ async function claimActive(client, config, row, ctx) {
   return wait(ctx, '活跃值奖励已全部领取');
 }
 
-async function claimDeal(client, config, row, ctx) {
+async function claimDeal(client, config, row, ctx, instanceId) {
   const now = clock(client), today = dayOf(now), id = exactAutomationId(row.activityId);
-  const subs = (row.subActivity ?? []).filter(sub => Number(sub?.subActivityType) === 6 && openWindow(row, sub, now));
+  const subs = (row.subActivity ?? []).filter(sub => Number(sub?.subActivityType) === 6
+    && Number(sub.instanceId) === instanceId && openWindow(row, sub, now));
   if (!subs.length) return wait(ctx, '每日特惠当前未开放');
   let opened = false, failed = false, synced = false, reason = '';
   const freePacks = sub => rowsForSeason(table(config, 'YuanDanDailyDealCfg')
@@ -192,16 +196,16 @@ async function claimDeal(client, config, row, ctx) {
   return wait(ctx, reason || (failed ? '每日特惠领取结果待确认' : '没有新的免费每日特惠礼包'));
 }
 
-async function claimWish(client, config, row, ctx) {
+async function claimSelectGift(client, config, row, ctx, { instanceId, prefix, detailPrefix, keyPrefix }) {
   const now = clock(client), today = dayOf(now), id = exactAutomationId(row.activityId);
-  const sub = openSub(row, 10, now, 1);
-  if (!sub) return wait(ctx, '圣诞星愿每日礼包当前未开放');
+  const sub = openSub(row, 10, now, instanceId);
+  if (!sub) return wait(ctx, prefix + '当前未开放');
   const detail = sub.dailySelectGift;
-  if (!detail || !detail.boughtTimes || typeof detail.boughtTimes !== 'object') return wait(ctx, '圣诞星愿礼包领取状态未同步');
+  if (!detail || !detail.boughtTimes || typeof detail.boughtTimes !== 'object') return wait(ctx, detailPrefix + '领取状态未同步');
   // price=0 是免费档；price<0（且没有 chargeId）是看广告领取的同类礼包，走 ADV_FESTIVAL_GIFT=3。
   const packs = table(config, 'YuanDanLimitPackCfg')
-    .filter(item => Number(item.instanceId) === 1 && !item.chargeId && Number(item.price) <= 0);
-  if (!packs.length) return wait(ctx, '圣诞星愿礼包配置未同步');
+    .filter(item => Number(item.instanceId) === instanceId && !item.chargeId && Number(item.price) <= 0);
+  if (!packs.length) return wait(ctx, detailPrefix + '配置未同步');
   const limitOf = cfg => natural(cfg.dailyLimitCount) ? cfg.dailyLimitCount : 1;
   const boughtOf = cfg => Number(detail.boughtTimes[cfg.packId] ?? 0);
   const missing = cfg => boughtOf(cfg) < limitOf(cfg);
@@ -209,11 +213,11 @@ async function claimWish(client, config, row, ctx) {
   for (const cfg of packs) {
     if (!missing(cfg)) continue;
     const allowed = () => ctx.enabled() && dayOf(clock(client)) === today
-      && Boolean(openSub(freshRow(client, row), 10, clock(client), 1));
+      && Boolean(openSub(freshRow(client, row), 10, clock(client), instanceId));
     if (Number(cfg.price) === 0) {
       const reply = await claimOnce(client, {
         ledger: ctx.ledger,
-        key: 'double-dan-wish:' + id + ':' + today + ':' + cfg.packId,
+        key: keyPrefix + ':' + id + ':' + today + ':' + cfg.packId,
         title: ctx.label + ' · ' + (cfg.name ?? cfg.packId),
         report: ctx.report,
         request: 'ClaimFreeSelectGiftRequest',
@@ -227,7 +231,7 @@ async function claimWish(client, config, row, ctx) {
     }
     // price<0：和客户端一样先申请广告（type=3=ADV_FESTIVAL_GIFT），等待后发领奖请求。
     if (blocked) continue;
-    const key = 'double-dan-wish:' + id + ':' + today + ':' + cfg.packId;
+    const key = keyPrefix + ':' + id + ':' + today + ':' + cfg.packId;
     if (!ctx.ledger || ctx.ledger.hasKey(key)) {
       // 已确认或前次结果待确认时先让 claimOnce 报告并占用失败分支，避免白看一次广告。
       await claimOnce(client, { ledger: ctx.ledger, key, title: ctx.label + ' · ' + (cfg.name ?? cfg.packId) + '（看广告）',
@@ -272,13 +276,25 @@ async function claimWish(client, config, row, ctx) {
   const remaining = packs.some(missing);
   if (!failed && !remaining) {
     deferNextDay(ctx, row, sub);
-    return opened ? true : wait(ctx, '今天的圣诞星愿每日礼包已领');
+    return opened ? true : wait(ctx, '今天的' + prefix + '已领');
   }
   if (opened) {
     if (blocked) wait(ctx, blocked);
     return true;
   }
-  return wait(ctx, blocked || (failed ? '圣诞星愿每日礼包领取记录待确认' : '圣诞星愿每日礼包领取结果待确认'));
+  return wait(ctx, blocked || (failed ? prefix + '领取记录待确认' : prefix + '领取结果待确认'));
+}
+
+async function claimWish(client, config, row, ctx) {
+  return claimSelectGift(client, config, row, ctx, {
+    instanceId: 1, prefix: '圣诞星愿每日礼包', detailPrefix: '圣诞星愿礼包', keyPrefix: 'double-dan-wish',
+  });
+}
+
+async function claimFeastPack(client, config, row, ctx) {
+  return claimSelectGift(client, config, row, ctx, {
+    instanceId: 2, prefix: '超值礼包', detailPrefix: '超值礼包', keyPrefix: 'double-dan-feast-pack',
+  });
 }
 
 // 圣诞星愿（CAKE_LOTTERY 19）：每天 23 点结算排行榜，23–24 点的许愿计为次日分数，因此不在此区间用券。
@@ -622,6 +638,537 @@ async function claimPartyPass(client, config, row, ctx) {
   ctx.scheduler?.defer?.(ctx.key, clock(client) + 1800);
 }
 
+// 破浪迎新·美食盛宴（FOOD_FEAST=21）。做菜只使用当日推荐菜品 todayFood[0]，
+// 目标为 daily 时按现有食材尽量做；目标为名次时逐份做并复查 AR_DAILY_FOOD 日榜。
+const FOOD_ACTIVITY_TYPE = 21;
+const FOOD_RANK_TYPE = 8; // ActivityRankType.AR_DAILY_FOOD
+
+function foodTarget(ctx) {
+  const settings = typeof ctx.settings === 'function' ? ctx.settings() : ctx.settings;
+  const value = settings?.eventActions?.doubleDanFoodTarget;
+  return doubleDanFoodTargets.includes(value) ? value : 'none';
+}
+
+function foodAidSettings(ctx) {
+  const settings = typeof ctx.settings === 'function' ? ctx.settings() : ctx.settings;
+  const actions = settings?.eventActions ?? {};
+  return {
+    requestMaterial: typeof actions.doubleDanFoodRequestMaterial === 'string' ? actions.doubleDanFoodRequestMaterial : '',
+    requestCount: natural(actions.doubleDanFoodRequestCount) ? actions.doubleDanFoodRequestCount : 0,
+    helpMode: actions.doubleDanFoodHelpMode === 'selected' ? 'selected' : 'all',
+    helpCount: natural(actions.doubleDanFoodHelpCount) ? actions.doubleDanFoodHelpCount : 0,
+    helpMembers: Array.isArray(actions.doubleDanFoodHelpMembers)
+      ? actions.doubleDanFoodHelpMembers.filter(id => typeof id === 'string' && id) : [],
+  };
+}
+
+function foodRankResult(state) {
+  const rank = Number(state?.myItem?.rank), score = Number(state?.myItem?.score);
+  return { rank: positive(rank) ? rank : null, score: natural(score) ? score : null };
+}
+
+async function readFoodRank(client, id) {
+  return foodRankResult(await read(client, 'ActivityRank', {
+    activityId: automationWireId(id), type: FOOD_RANK_TYPE, page: 1,
+  }));
+}
+
+async function safeFoodRank(client, id) {
+  try { return await readFoodRank(client, id); }
+  catch (error) { return { rank: null, score: null, error: error.message }; }
+}
+
+function foodRankText(info) {
+  if (!info) return '当前排名未知';
+  if (info.error) return '当前排名读取失败（' + info.error + '）';
+  if (!info.rank) return '当前未上榜';
+  return '当前排名第 ' + info.rank + ' 名' + (info.score !== null ? '（积分 ' + info.score + '）' : '');
+}
+
+function foodRecipe(config, foodId) {
+  return table(config, 'YuanDanFoodCfg').find(item => Number(item.id) === Number(foodId)) ?? null;
+}
+
+function foodMaxCount(recipe, stock) {
+  if (!recipe || !Array.isArray(recipe.ingredients) || !recipe.ingredients.length) return 0;
+  let max = Number.MAX_SAFE_INTEGER;
+  for (const [itemId, need] of recipe.ingredients) {
+    if (!positive(Number(need))) return 0;
+    max = Math.min(max, Math.floor((stock.get(itemId) ?? 0) / Number(need)));
+  }
+  return max === Number.MAX_SAFE_INTEGER ? 0 : max;
+}
+
+async function itemStock(client) {
+  const bag = await read(client, 'AllItem');
+  if (!Array.isArray(bag.items)) throw Error('库存未同步');
+  const stock = new Map();
+  for (const item of bag.items) {
+    if (typeof item.itemId !== 'string' || !natural(item.num)) continue;
+    stock.set(item.itemId, (stock.get(item.itemId) ?? 0) + item.num);
+  }
+  return stock;
+}
+
+function validFoodReply(reply, before) {
+  return Boolean(reply) && natural(reply.score) && reply.score > before.score;
+}
+
+async function drawFood(client, ctx, { id, today, detail, foodId, count, allowed, label }) {
+  const before = { score: detail.score, makeTimes: detail.makeTimes };
+  const entries = [];
+  await checkedAction({ ...ctx, report: entry => { entries.push(entry); ctx.report(entry); } }, {
+    scope: 'double-dan-food:' + id + ':' + today,
+    before,
+    expected: { request: 'MakeFoodRequest', foodId, count, fromScore: before.score, fromTimes: before.makeTimes },
+    label,
+    allowed,
+    send: async () => {
+      const reply = await client.request('MakeFoodRequest', {
+        activityId: automationWireId(id), foodId, count,
+      }, 'MakeFoodResponse');
+      if (validFoodReply(reply, before)) detail.score = reply.score;
+      return reply;
+    },
+    inspect: async () => {
+      const state = await read(client, 'QueryFoodDetail', { activityId: automationWireId(id) });
+      const fresh = state?.detail;
+      if (fresh) {
+        detail.score = fresh.score;
+        detail.makeTimes = fresh.makeTimes;
+        detail.claimedId = fresh.claimedId;
+        detail.todayFood = fresh.todayFood;
+      }
+      return { score: fresh?.score, makeTimes: fresh?.makeTimes };
+    },
+    matches: (expected, after) => natural(after?.score) && after.score > expected.fromScore,
+    accept: reply => validFoodReply(reply, before),
+  });
+  return entries.some(entry => entry.ok === true && entry.status === 'confirmed');
+}
+
+async function makeFood(client, config, row, ctx) {
+  const now = clock(client), today = dayOf(now), id = exactAutomationId(row.activityId);
+  const target = foodTarget(ctx);
+  const sub = openSub(row, FOOD_ACTIVITY_TYPE, now);
+  if (!sub) return wait(ctx, '美食盛宴当前未开放');
+  if (target === 'none') return wait(ctx, '已选择不做菜，不参与自动做菜');
+  const allowed = () => ctx.enabled() && dayOf(clock(client)) === today
+    && Boolean(openSub(freshRow(client, row), FOOD_ACTIVITY_TYPE, clock(client)));
+  const liveDetail = async () => {
+    const state = await read(client, 'QueryFoodDetail', { activityId: automationWireId(id) });
+    return state?.detail ?? null;
+  };
+  let acted = false;
+  if (target === 'daily') {
+    let reason = '';
+    for (let guard = 0; guard < 1000; guard++) {
+      if (!allowed()) { reason = '开关或活动时间已变化'; break; }
+      let detail;
+      try { detail = await liveDetail(); }
+      catch (error) { reason = '美食盛宴详情读取失败：' + error.message; break; }
+      if (!detail || !Array.isArray(detail.todayFood) || !detail.todayFood.length) { reason = '今日推荐菜品未同步'; break; }
+      const foodId = Number(detail.todayFood[0]);
+      const recipe = foodRecipe(config, foodId);
+      if (!recipe) { reason = '推荐菜品配置未同步'; break; }
+      let stock;
+      try { stock = await itemStock(client); }
+      catch (error) { reason = '食材库存读取失败：' + error.message; break; }
+      const count = foodMaxCount(recipe, stock);
+      if (count < 1) { reason = '推荐菜品食材不足'; break; }
+      const progressed = await drawFood(client, ctx, { id, today, detail, foodId, count, allowed,
+        label: ctx.label + ' · 制作' + recipe.name + ' ×' + count });
+      if (!progressed) return;
+      acted = true;
+    }
+    ctx.scheduler?.defer?.(ctx.key, clock(client) + 600);
+    if (acted) {
+      if (reason) return wait(ctx, reason);
+      return true;
+    }
+    return wait(ctx, reason || '本轮没有制作推荐菜品');
+  }
+  const targetRank = Number(target);
+  let reached = false, lastRank = null, stopReason = '';
+  for (let guard = 0; guard < 100000; guard++) {
+    if (!allowed()) { stopReason = '开关或活动时间已变化'; break; }
+    let rankInfo;
+    try { rankInfo = await readFoodRank(client, id); lastRank = rankInfo; }
+    catch (error) { stopReason = '排行榜读取失败：' + error.message + '，' + (lastRank ? foodRankText(lastRank) : '当前排名未知'); break; }
+    if (rankInfo.rank !== null && rankInfo.rank <= targetRank) { reached = true; break; }
+    let detail;
+    try { detail = await liveDetail(); }
+    catch (error) { stopReason = '美食盛宴详情读取失败：' + error.message; break; }
+    if (!detail || !Array.isArray(detail.todayFood) || !detail.todayFood.length) { stopReason = '今日推荐菜品未同步'; break; }
+    const foodId = Number(detail.todayFood[0]);
+    const recipe = foodRecipe(config, foodId);
+    if (!recipe) { stopReason = '推荐菜品配置未同步'; break; }
+    let stock;
+    try { stock = await itemStock(client); }
+    catch (error) { stopReason = '食材库存读取失败：' + error.message; break; }
+    if (foodMaxCount(recipe, stock) < 1) { stopReason = '推荐菜品食材不足'; break; }
+    const progressed = await drawFood(client, ctx, { id, today, detail, foodId, count: 1, allowed,
+      label: ctx.label + ' · ' + foodRankText(rankInfo) + '，制作' + recipe.name });
+    if (!progressed) return;
+    acted = true;
+  }
+  if (reached) {
+    deferNextDay(ctx, row, sub);
+    const rankText = foodRankText(lastRank);
+    if (!acted) return wait(ctx, rankText + '，已达到' + doubleDanFoodTargetLabels[target] + '目标');
+    ctx.report({ label: ctx.label, ok: true, status: 'confirmed',
+      reason: '已达到' + doubleDanFoodTargetLabels[target] + '目标，' + rankText });
+    return true;
+  }
+  if (!stopReason) stopReason = acted ? '本轮做菜已完成' : '没有可制作的推荐菜品';
+  if (stopReason.startsWith('排行榜读取失败')) return wait(ctx, stopReason);
+  let rankInfo = lastRank;
+  if (!rankInfo) rankInfo = await safeFoodRank(client, id);
+  ctx.scheduler?.defer?.(ctx.key, clock(client) + 600);
+  return wait(ctx, stopReason + '，' + foodRankText(rankInfo));
+}
+
+async function claimFoodPass(client, config, row, ctx) {
+  const sub = openSub(row, FOOD_ACTIVITY_TYPE, clock(client));
+  if (!sub) return wait(ctx, '美食盛宴当前未开放');
+  const id = exactAutomationId(row.activityId);
+  await claimPass(client, ctx, {
+    type: 8,
+    tiers: table(config, 'YuanDanFoodPassCfg'),
+    scope: id + ':' + exactAutomationId(row.startTime),
+    allowed: () => Boolean(openSub(freshRow(client, row), FOOD_ACTIVITY_TYPE, clock(client))),
+  });
+  ctx.scheduler?.defer?.(ctx.key, clock(client) + 1800);
+}
+
+async function claimFoodScore(client, config, row, ctx) {
+  const now = clock(client), today = dayOf(now), id = exactAutomationId(row.activityId);
+  const sub = openSub(row, FOOD_ACTIVITY_TYPE, now);
+  if (!sub) return wait(ctx, '美食盛宴当前未开放');
+  let detail;
+  try {
+    detail = (await read(client, 'QueryFoodDetail', { activityId: automationWireId(id) })).detail;
+  } catch (error) {
+    return wait(ctx, '美食盛宴详情读取失败：' + error.message);
+  }
+  if (!detail || !natural(detail.score) || !natural(detail.claimedId)) return wait(ctx, '美食盛宴积分状态未同步');
+  const tiers = table(config, 'YuanDanFoodScoreRewardCfg')
+    .filter(item => natural(item.id) && natural(item.score))
+    .sort((left, right) => left.id - right.id);
+  if (!tiers.length) return wait(ctx, '美食积分奖励配置未同步');
+  const allowed = () => ctx.enabled() && dayOf(clock(client)) === today
+    && Boolean(openSub(freshRow(client, row), FOOD_ACTIVITY_TYPE, clock(client)));
+  let latest = false;
+  for (let guard = 0; guard < 100; guard++) {
+    const next = tiers.find(item => item.id > detail.claimedId);
+    if (!next || detail.score < next.score) break;
+    const before = detail.claimedId;
+    const reply = await claimOnce(client, {
+      ledger: ctx.ledger,
+      key: 'double-dan-food-score:' + id + ':' + today + ':' + before + ':' + next.id,
+      title: ctx.label + ' · 第 ' + next.id + ' 档',
+      report: ctx.report,
+      request: 'ClaimFoodRewardRequest',
+      response: 'ClaimAccumulateRewardResponse',
+      body: { activityId: automationWireId(id) },
+      enabled: allowed,
+      verify: response => natural(response?.claimedId) && response.claimedId > before
+        && response.claimedId <= Math.max(...tiers.map(item => item.id)) && hasReward(response),
+    });
+    if (!reply) return reply;
+    detail.claimedId = reply.claimedId;
+    latest = true;
+  }
+  const next = tiers.find(item => item.id > detail.claimedId);
+  if (latest) {
+    ctx.scheduler?.defer?.(ctx.key, clock(client) + 600);
+    return true;
+  }
+  if (next) {
+    ctx.scheduler?.defer?.(ctx.key, clock(client) + 600);
+    return wait(ctx, '美食积分 ' + detail.score + '，下一档需 ' + next.score + ' 分');
+  }
+  deferNextDay(ctx, row, sub);
+  return wait(ctx, '美食积分奖励已全部领取');
+}
+
+// 破浪迎新·美食食材互助：复用联盟求助协议，活动类型 AID_ACTIVITY=1。
+// 每日领取已收到的食材，用推荐菜一份所需之外的余量帮助盟友，并为今日推荐菜补缺。
+const FOOD_AID_TYPE = 1;
+const FOOD_AID_DEFER_SECONDS = 300;
+
+async function readFoodDetail(client, id) {
+  return (await read(client, 'QueryFoodDetail', { activityId: automationWireId(id) }))?.detail ?? null;
+}
+
+function foodIngredientSet(config) {
+  return new Set(doubleDanFoodIngredientIds(config));
+}
+
+function foodAidReserve(config, detail) {
+  const reserve = new Map();
+  const todayFood = Array.isArray(detail?.todayFood) ? detail.todayFood : [];
+  const recipe = todayFood.length ? foodRecipe(config, todayFood[0]) : null;
+  for (const [itemId, need] of recipe?.ingredients ?? []) {
+    if (typeof itemId !== 'string' || !itemId) continue;
+    const count = Number(need);
+    if (!natural(count) || count < 1) continue;
+    reserve.set(itemId, (reserve.get(itemId) ?? 0) + count);
+  }
+  return reserve;
+}
+
+function foodAidReady(row) {
+  return Boolean(exactAutomationId(row?.reqId) && exactAutomationId(row?.helper?.playerId));
+}
+
+function resolveFoodAidGiftRecords(ledger, detail, id) {
+  if (!ledger || !natural(detail?.score)) return;
+  for (const [key, record] of Object.entries(ledger.keyRecords?.() ?? {})) {
+    if (record.confirmed || record.details?.kind !== 'doubleDanFoodAidGift' || record.details.activityId !== id) continue;
+    if (natural(record.details.scoreBefore) && detail.score > record.details.scoreBefore) {
+      ledger.resolveKey(key, true, { ...record.details, resolvedAtScore: detail.score });
+    }
+  }
+}
+
+async function claimFoodAid(client, ctx, { id, today, allowed }) {
+  const mine = await read(client, 'MyGuildAid', { type: FOOD_AID_TYPE });
+  if (!Array.isArray(mine?.aids)) throw Error('个人求助列表未完整返回');
+  const ready = mine.aids.filter(foodAidReady);
+  if (!ready.length) return false;
+  const ids = ready.map(row => exactAutomationId(row.reqId)).sort();
+  const entries = [];
+  await checkedAction({ ...ctx, report: entry => { entries.push(entry); ctx.report(entry); } }, {
+    scope: 'double-dan-food-aid-claim:' + id + ':' + today,
+    before: { ready: ids },
+    expected: { request: 'GotMyGuildAidRequest', type: FOOD_AID_TYPE, ids },
+    label: ctx.label + ' · 领取食材互助',
+    allowed,
+    send: async () => client.request('GotMyGuildAidRequest', { type: FOOD_AID_TYPE }, 'GotRewardResponse', 15000),
+    inspect: async () => {
+      const after = await read(client, 'MyGuildAid', { type: FOOD_AID_TYPE });
+      if (!Array.isArray(after?.aids)) throw Error('个人求助列表未完整返回');
+      return { ready: after.aids.filter(foodAidReady).map(row => exactAutomationId(row.reqId)).sort() };
+    },
+    matches: (expected, after) => Array.isArray(after?.ready)
+      && expected.ids.every(reqId => !after.ready.includes(reqId)),
+    accept: reply => Boolean(reply),
+  });
+  return entries.some(entry => entry.ok === true && entry.status === 'confirmed');
+}
+
+async function helpFoodAid(client, config, ctx, { id, today, allowed, detail, stock }) {
+  const list = await read(client, 'GuildAidList', { type: FOOD_AID_TYPE });
+  if (!Array.isArray(list?.askItems)) throw Error('食材求助列表未完整返回');
+  const me = exactAutomationId(ctx.player?.playerId);
+  const now = clock(client);
+  const ingredients = foodIngredientSet(config);
+  const reserve = foodAidReserve(config, detail);
+  const available = new Map(stock);
+  let helped = 0, reason = '';
+  for (const row of list.askItems) {
+    if (!allowed()) { reason = '开关或活动时间已变化'; break; }
+    const settings = foodAidSettings(ctx);
+    if (settings.helpCount <= 0) { reason = '帮助次数为 0'; break; }
+    if (settings.helpMode === 'selected' && !settings.helpMembers.length) {
+      reason = '帮助对象为指定盟友，但尚未选择盟友';
+      break;
+    }
+    const helpedToday = ctx.ledger?.snapshot?.()?.counters?.doubleDanFoodAidHelps ?? 0;
+    if (helpedToday >= settings.helpCount) { reason = '今日帮助次数已达上限 ' + settings.helpCount; break; }
+    const reqId = exactAutomationId(row?.reqId);
+    const asker = exactAutomationId(row?.asker?.playerId);
+    if (!reqId || !asker || asker === me) continue;
+    if (settings.helpMode === 'selected' && !settings.helpMembers.includes(asker)) continue;
+    if (typeof row?.reqItemId !== 'string' || !ingredients.has(row.reqItemId)) continue;
+    if (!natural(Number(row?.endTime)) || Number(row.endTime) < now) continue;
+    const left = (available.get(row.reqItemId) ?? 0) - (reserve.get(row.reqItemId) ?? 0);
+    if (left < 1) continue;
+    const key = 'double-dan-food-aid-gift:' + id + ':' + reqId;
+    if (ctx.ledger?.hasKey(key)) continue;
+    const label = ctx.label + ' · 帮助 '
+      + (typeof row.asker?.nickname === 'string' && row.asker.nickname ? row.asker.nickname : '盟友')
+      + ' ' + displayMaterial(config, row.reqItemId) + ' ×1';
+    const details = { kind: 'doubleDanFoodAidGift', day: today, activityId: id, reqId, memberId: asker,
+      itemId: row.reqItemId, scoreBefore: detail.score };
+    let ticket;
+    try {
+      ticket = ctx.ledger?.reserve({ doubleDanFoodAidHelps: 1 }, { doubleDanFoodAidHelps: settings.helpCount }, {},
+        { uniqueKey: key, details });
+    } catch (error) {
+      reason = error.message;
+      break;
+    }
+    if (!ticket) continue;
+    if (!allowed()) { ctx.ledger.cancel(ticket); reason = '开关或活动时间已变化'; break; }
+    try {
+      await client.request('GuildAidHelpRequest', { reqId: [automationWireId(reqId)], type: FOOD_AID_TYPE },
+        ['GotRewardResponse', 'OkResponse']);
+      available.set(row.reqItemId, (available.get(row.reqItemId) ?? 0) - 1);
+      const fresh = await readFoodDetail(client, id);
+      const after = await read(client, 'GuildAidList', { type: FOOD_AID_TYPE });
+      const stillThere = Array.isArray(after?.askItems)
+        && after.askItems.some(item => exactAutomationId(item?.reqId) === reqId);
+      const scored = natural(fresh?.score) && fresh.score > detail.score;
+      if (stillThere && !scored) {
+        reason = '食材互助赠送结果待确认';
+        ctx.report({ label, ok: false, status: 'unknown', error: reason });
+        break;
+      }
+      ctx.ledger.confirm(ticket);
+      if (natural(fresh?.score)) detail.score = fresh.score;
+      helped++;
+      ctx.report({ label, ok: true, status: 'confirmed' });
+    } catch (error) {
+      const rejected = error.notSent === true || (error.prompt && error.request === 'GuildAidHelpRequest');
+      if (rejected) {
+        ctx.ledger.cancel(ticket);
+        ctx.report({ label, skipped: true, status: 'rejected', reason: error.message });
+        continue;
+      }
+      ctx.report({ label, ok: false, status: 'unknown', error: error.message });
+      reason = '食材互助赠送结果待确认：' + error.message;
+      break;
+    }
+  }
+  if (!helped && !reason) reason = '没有符合条件的食材求助（帮助对象、食材余量或帮助次数）';
+  return { acted: helped > 0, count: helped, reason };
+}
+
+async function askFoodAid(client, config, ctx, { id, today, allowed, detail, stock }) {
+  if (!natural(detail.dailyAid) || !natural(detail.dailyAskLimit)) return { acted: false, reason: '求助次数未同步' };
+  const settings = foodAidSettings(ctx);
+  if (settings.requestCount <= 0) return { acted: false, reason: '求助次数为 0' };
+  const target = Math.min(settings.requestCount, detail.dailyAskLimit);
+  if (detail.dailyAid >= detail.dailyAskLimit) return { acted: false, reason: '今日求助次数已满' };
+  if (detail.dailyAid >= target) return { acted: false, reason: '今日求助次数已达目标 ' + target };
+  const mine = await read(client, 'MyGuildAid', { type: FOOD_AID_TYPE });
+  if (!Array.isArray(mine?.aids)) throw Error('个人求助列表未完整返回');
+  const now = clock(client);
+  const pending = new Map();
+  for (const row of mine.aids) {
+    if (typeof row?.reqItemId !== 'string' || !row.reqItemId) continue;
+    if (!natural(Number(row.endTime)) || Number(row.endTime) < now) continue;
+    pending.set(row.reqItemId, (pending.get(row.reqItemId) ?? 0) + 1);
+  }
+  let missing = [];
+  const material = settings.requestMaterial;
+  if (material) {
+    if (!foodIngredientSet(config).has(material)) return { acted: false, reason: '所选求助材料不在当前美食食材范围' };
+    for (let count = detail.dailyAid; count < target; count++) missing.push(material);
+  } else {
+    const todayFood = Array.isArray(detail.todayFood) ? detail.todayFood : [];
+    const recipe = todayFood.length ? foodRecipe(config, todayFood[0]) : null;
+    if (!recipe) return { acted: false, reason: '推荐菜品配置未同步' };
+    for (const [itemId, need] of recipe.ingredients ?? []) {
+      if (typeof itemId !== 'string' || !itemId) continue;
+      const want = Math.max(0, Math.floor(Number(need) || 0));
+      for (let n = (stock.get(itemId) ?? 0) + (pending.get(itemId) ?? 0); n < want; n++) missing.push(itemId);
+    }
+    if (!missing.length) return { acted: false, reason: '推荐菜品食材已齐或在求助中' };
+    missing = missing.slice(0, target - detail.dailyAid);
+    if (!missing.length) return { acted: false, reason: '今日求助次数已达目标 ' + target };
+  }
+  let aid = detail.dailyAid;
+  let ids = mine.aids.map(row => exactAutomationId(row?.reqId)).filter(Boolean).sort();
+  let acted = false;
+  for (const itemId of missing) {
+    if (aid >= target) break;
+    if (!allowed()) break;
+    const entries = [];
+    await checkedAction({ ...ctx, report: entry => { entries.push(entry); ctx.report(entry); } }, {
+      scope: 'double-dan-food-aid-ask:' + id + ':' + today,
+      before: { aid, ids: ids.slice() },
+      expected: { request: 'GuildAidAskRequest', type: FOOD_AID_TYPE, itemId, fromAid: aid, beforeIds: ids.slice() },
+      label: ctx.label + ' · 求助 ' + displayMaterial(config, itemId),
+      allowed,
+      send: async () => {
+        await client.sendWatch('GuildAidAskRequest', { reqItemId: itemId, type: FOOD_AID_TYPE }, { window: 400 });
+        return true;
+      },
+      inspect: async () => {
+        const fresh = await readFoodDetail(client, id);
+        const after = await read(client, 'MyGuildAid', { type: FOOD_AID_TYPE });
+        if (!Array.isArray(after?.aids)) throw Error('个人求助列表未完整返回');
+        return { aid: fresh?.dailyAid, ids: after.aids.map(row => exactAutomationId(row?.reqId)).filter(Boolean).sort() };
+      },
+      matches: (expected, after) => after?.aid === expected.fromAid + 1
+        && Array.isArray(after.ids) && after.ids.some(reqId => !expected.beforeIds.includes(reqId)),
+      accept: reply => reply === true,
+    });
+    const ok = entries.some(entry => entry.ok === true && entry.status === 'confirmed');
+    if (!ok) break;
+    aid += 1;
+    const after = await read(client, 'MyGuildAid', { type: FOOD_AID_TYPE });
+    ids = Array.isArray(after?.aids)
+      ? after.aids.map(row => exactAutomationId(row?.reqId)).filter(Boolean).sort() : ids;
+    acted = true;
+  }
+  return { acted, reason: acted ? '' : '本轮未能发起求助' };
+}
+
+async function runFoodAid(client, config, row, ctx) {
+  const now = clock(client), today = dayOf(now), id = exactAutomationId(row.activityId);
+  const sub = openSub(row, FOOD_ACTIVITY_TYPE, now);
+  if (!sub) return wait(ctx, '美食盛宴当前未开放');
+  if (!exactAutomationId(ctx.player?.guildId)) return wait(ctx, '当前账号未加入联盟');
+  const allowed = () => ctx.enabled() && dayOf(clock(client)) === today
+    && Boolean(openSub(freshRow(client, row), FOOD_ACTIVITY_TYPE, clock(client)));
+  let acted = false, reason = '';
+  let detail;
+  try { detail = await readFoodDetail(client, id); }
+  catch (error) { return wait(ctx, '美食盛宴详情读取失败：' + error.message); }
+  if (!detail || !natural(detail.score)) return wait(ctx, '美食盛宴详情未同步');
+  const aidSettings = foodAidSettings(ctx);
+  const helpedToday = ctx.ledger?.snapshot?.()?.counters?.doubleDanFoodAidHelps ?? 0;
+  ctx.report({ label: ctx.label + ' · 今日求助次数 ' + detail.dailyAid + '/' + detail.dailyAskLimit, skipped: true,
+    reason: '游戏今日已求助 ' + detail.dailyAid + '/' + detail.dailyAskLimit
+      + '（目标 ' + Math.min(aidSettings.requestCount, detail.dailyAskLimit) + '）'
+      + ' · 今日已帮助 ' + helpedToday + '/' + aidSettings.helpCount });
+  resolveFoodAidGiftRecords(ctx.ledger, detail, id);
+  try { if (await claimFoodAid(client, ctx, { id, today, allowed })) acted = true; }
+  catch (error) { reason = '领取食材互助失败：' + error.message; }
+  try { detail = await readFoodDetail(client, id) ?? detail; } catch { /* 继续使用已知状态 */ }
+  resolveFoodAidGiftRecords(ctx.ledger, detail, id);
+  try {
+    const stock = await itemStock(client);
+    const helped = await helpFoodAid(client, config, ctx, { id, today, allowed, detail, stock });
+    if (helped.acted) acted = true;
+    else if (!reason) reason = helped.reason;
+  } catch (error) { if (!reason) reason = '帮助食材求助失败：' + error.message; }
+  try { detail = await readFoodDetail(client, id) ?? detail; } catch { /* 继续使用已知状态 */ }
+  try {
+    const stock = await itemStock(client);
+    const asked = await askFoodAid(client, config, ctx, { id, today, allowed, detail, stock });
+    if (asked.acted) acted = true;
+    else if (!reason) reason = asked.reason;
+  } catch (error) { if (!reason) reason = '发起食材求助失败：' + error.message; }
+  ctx.scheduler?.defer?.(ctx.key, clock(client) + FOOD_AID_DEFER_SECONDS);
+  if (acted) return true;
+  return wait(ctx, reason || '本轮没有可互助的食材');
+}
+
+export async function readFoodAidOptions(client, config, player) {
+  const now = clock(client);
+  const event = (Array.isArray(client?.festivals) ? client.festivals : []).find(row =>
+    row?.type === DOUBLE_DAN_TYPE && openSub(row, FOOD_ACTIVITY_TYPE, now));
+  const id = event ? exactAutomationId(event.activityId) : null;
+  let detail = null;
+  if (id) {
+    try { detail = await readFoodDetail(client, id); }
+    catch { detail = openSub(event, FOOD_ACTIVITY_TYPE, now)?.foodDetail ?? null; }
+  }
+  const members = await readGuildMembers(client, config, player);
+  if (members.state !== 'member') throw new Error(members.reason || '当前无法读取盟友');
+  return {
+    members: members.members,
+    materials: doubleDanFoodIngredientIds(config).map(value => ({ id: value, name: displayMaterial(config, value) })),
+    askUsed: natural(detail?.dailyAid) ? detail.dailyAid : null,
+    askLimit: natural(detail?.dailyAskLimit) ? detail.dailyAskLimit : null,
+  };
+}
+
 function buildingTypeOf(config, buildingId) {
   const unlocked = table(config, 'BuildingUnlockCfg').find(row => row.buildingId === buildingId);
   if (unlocked?.buildingType) return unlocked.buildingType;
@@ -724,13 +1271,19 @@ export async function doubleDanActivity(client, config, ctx) {
   switch (ctx.key) {
     case 'doubleDanSign': return claimSign(client, config, event, ctx);
     case 'doubleDanActive': return claimActive(client, config, event, ctx);
-    case 'doubleDanDeal': return claimDeal(client, config, event, ctx);
+    case 'doubleDanDeal': return claimDeal(client, config, event, ctx, 1);
+    case 'doubleDanFeastDeal': return claimDeal(client, config, event, ctx, 2);
     case 'doubleDanKoi': return claimKoi(client, config, event, ctx);
     case 'doubleDanParty': return claimParty(client, config, event, ctx);
     case 'doubleDanPartyPass': return claimPartyPass(client, config, event, ctx);
     case 'doubleDanWish': return claimWish(client, config, event, ctx);
+    case 'doubleDanFeastPack': return claimFeastPack(client, config, event, ctx);
     case 'doubleDanMakeWish': return makeCakeWish(client, config, event, ctx);
     case 'doubleDanPlant': return plantStocking(client, config, event, ctx);
+    case 'doubleDanMakeFood': return makeFood(client, config, event, ctx);
+    case 'doubleDanFoodPass': return claimFoodPass(client, config, event, ctx);
+    case 'doubleDanFoodScore': return claimFoodScore(client, config, event, ctx);
+    case 'doubleDanFoodAid': return runFoodAid(client, config, event, ctx);
     default: return waiting(ctx, '未知的双旦活动操作');
   }
 }
@@ -759,17 +1312,19 @@ export async function doubleDanStatus(client, config, row, player) {
     if (activeReady) ready = true;
   }
   const dealSubs = subs.filter(sub => Number(sub.subActivityType) === 6 && openWindow(row, sub, now));
-  if (dealSubs.length) {
+  for (const [instanceId, label] of [[1, '圣诞狂欢'], [2, '破浪迎新']]) {
+    const instanceSubs = dealSubs.filter(sub => Number(sub.instanceId) === instanceId);
+    if (!instanceSubs.length) continue;
     let total = 0, missing = 0, synced = true;
-    for (const sub of dealSubs) {
+    for (const sub of instanceSubs) {
       const data = sub.dailyCombGift;
       if (!data || !Array.isArray(data.boughtGiftId)) { synced = false; continue; }
-      const tier = rowsForSeason(table(config, 'YuanDanDailyDealCfg').filter(item => Number(item.instanceId) === Number(sub.instanceId)), seasonOf(player));
+      const tier = rowsForSeason(table(config, 'YuanDanDailyDealCfg').filter(item => Number(item.instanceId) === instanceId), seasonOf(player));
       const free = tier.filter(item => Number(item.price) === 0);
       total += free.length;
       missing += free.filter(item => !data.boughtGiftId.includes(item.packId)).length;
     }
-    lines.push(synced ? '每日特惠：免费礼包 ' + (missing ? '可领 ' + missing + ' / ' + total : '今日已领完') : '每日特惠：领取状态待同步');
+    lines.push('每日特惠（' + label + '）：' + (synced ? '免费礼包 ' + (missing ? '可领 ' + missing + ' / ' + total : '今日已领完') : '领取状态待同步'));
     if (missing) ready = true;
   }
   const wish = openSub(row, 10, now, 1);
@@ -784,6 +1339,21 @@ export async function doubleDanStatus(client, config, row, player) {
       ? '可领 ' + [missingFree ? '免费 ' + missingFree + ' 个' : '', missingAd ? '广告 ' + missingAd + ' 个' : ''].filter(Boolean).join(' + ')
       : '今日已领完'));
     if (missingFree || missingAd) ready = true;
+  }
+  const feastPack = openSub(row, 10, now, 2);
+  if (feastPack?.dailySelectGift?.boughtTimes) {
+    const bought = feastPack.dailySelectGift.boughtTimes;
+    const packs = table(config, 'YuanDanLimitPackCfg')
+      .filter(item => Number(item.instanceId) === 2 && !item.chargeId && Number(item.price) <= 0);
+    if (packs.length) {
+      const isMissing = item => Number(bought[item.packId] ?? 0) < (natural(item.dailyLimitCount) ? item.dailyLimitCount : 1);
+      const missingFree = packs.filter(item => Number(item.price) === 0 && isMissing(item)).length;
+      const missingAd = packs.filter(item => Number(item.price) < 0 && isMissing(item)).length;
+      lines.push('超值礼包：' + (missingFree || missingAd
+        ? '可领 ' + [missingFree ? '免费 ' + missingFree + ' 个' : '', missingAd ? '广告 ' + missingAd + ' 个' : ''].filter(Boolean).join(' + ')
+        : '今日已领完'));
+      if (missingFree || missingAd) ready = true;
+    }
   }
   const koi = openSub(row, 20, now)?.koiDetail;
   if (koi) {
@@ -800,6 +1370,56 @@ export async function doubleDanStatus(client, config, row, player) {
     lines.push('圣诞星愿许愿：' + (times === null ? '次数待同步' : '今日已许愿 ' + times + ' 次')
       + ' · ' + (score === null ? '积分待同步' : '积分 ' + score)
       + (layer === null ? '' : ' · 第 ' + layer + ' 层'));
+  }
+  const foodSub = openSub(row, FOOD_ACTIVITY_TYPE, now);
+  const food = foodSub?.foodDetail;
+  if (food) {
+    const score = natural(food.score) ? food.score : null;
+    const claimed = natural(food.claimedId) ? food.claimedId : null;
+    const todayFood = Array.isArray(food.todayFood) ? food.todayFood : [];
+    const recommend = todayFood.length ? foodRecipe(config, todayFood[0]) : null;
+    lines.push('美食盛宴：' + (score === null ? '积分待同步' : '积分 ' + score)
+      + ' · ' + (claimed === null ? '奖励档位待同步' : '积分奖励已领至第 ' + claimed + ' 档')
+      + ' · ' + (recommend ? '今日推荐 ' + recommend.name : '今日推荐菜品待同步'));
+    if (natural(food.dailyAid) && natural(food.dailyAskLimit)) {
+      lines.push('美食互助：今日求助次数 ' + food.dailyAid + '/' + food.dailyAskLimit
+        + (natural(food.aidScorePerItem) ? ' · 每次帮助 +' + food.aidScorePerItem + ' 分' : ''));
+    }
+    const tiers = table(config, 'YuanDanFoodScoreRewardCfg')
+      .filter(item => natural(item.id) && natural(item.score))
+      .sort((left, right) => left.id - right.id);
+    const next = claimed === null ? null : tiers.find(item => item.id > claimed);
+    const scoreReady = Boolean(next && score !== null && score >= next.score);
+    if (next) lines.push('美食积分奖励：' + (scoreReady ? '可领第 ' + next.id + ' 档（' + next.score + ' 分）' : '下一档需 ' + next.score + ' 分（第 ' + next.id + ' 档）'));
+    else if (tiers.length) lines.push('美食积分奖励：已全部领取');
+    if (scoreReady) ready = true;
+  }
+  if (foodSub) {
+    try {
+      const pass = await read(client, 'BattlePass', { type: 8 });
+      const tiers = table(config, 'YuanDanFoodPassCfg');
+      if (Array.isArray(pass.got) && natural(pass.score) && tiers.length) {
+        if (!natural(pass.endTime) || pass.endTime <= now) {
+          lines.push('美食战令：未开放或已结束');
+        } else {
+          const pending = tiers.filter(tier => tier.reqScore <= pass.score).filter(tier => {
+            const got = pass.got.find(item => item.id === tier.rwdId);
+            return Boolean(tier.freeReward?.length && !got?.freeGot)
+              || Boolean(pass.activePay === true && tier.payReward?.length && !got?.payGot);
+          }).length;
+          lines.push('美食战令：' + pass.score + ' 分 · ' + (pending ? '可领 ' + pending + ' 档' : '已领完'));
+          if (pending) ready = true;
+        }
+      } else lines.push('美食战令：状态待同步');
+    } catch (error) {
+      lines.push('美食战令：状态读取失败（' + error.message + '）');
+    }
+    try {
+      const rank = await readFoodRank(client, id);
+      lines.push('美食今日排名：' + foodRankText(rank));
+    } catch (error) {
+      lines.push('美食今日排名：读取失败（' + error.message + '）');
+    }
   }
   const partySub = openSub(row, 31, now);
   if (partySub) {

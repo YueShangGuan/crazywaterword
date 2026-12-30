@@ -12,7 +12,7 @@ const { createUsageLedger } = await import('../src/usage-ledger.mjs');
 const { defaultSettings, validateSettings } = await import('../src/automation-settings.mjs');
 const { loadProtocol } = await import('../src/proto.mjs');
 const { doubleDanActivity, doubleDanStatus } = await import('../src/double-dan-activities.mjs');
-const { doubleDanTaskKeys, doubleDanWishTargets } = await import('../src/double-dan-tasks.mjs');
+const { doubleDanFoodTargets, doubleDanTaskGroups, doubleDanTaskKeys, doubleDanWishTargets } = await import('../src/double-dan-tasks.mjs');
 const { activityEntries, runActivity } = await import('../src/activities.mjs');
 const { isActivityTaskAvailable } = await import('../src/activity-availability.mjs');
 const { activityAutomationControl, activityAutomationFields, activityTaskEnabled } = await import('../src/activity-automation.mjs');
@@ -42,6 +42,23 @@ const config = {
       { instanceId: 1, packId: 1000, price: 0, dailyLimitCount: 1, name: '免费圣诞星愿礼包' },
       { instanceId: 1, packId: 1001, price: 30, dailyLimitCount: 1, name: '付费礼包' },
       { instanceId: 2, packId: 2000, price: 0, dailyLimitCount: 1, name: '免费盛宴狂欢礼包' },
+    ] },
+    YuanDanFoodCfg: { data: [
+      { id: 1, name: '推荐菜', ingredients: [['食材A', 1], ['食材B', 1]] },
+      { id: 2, name: '普通菜', ingredients: [['食材A', 1], ['食材C', 1]] },
+    ] },
+    YuanDanFoodScoreRewardCfg: { data: [
+      { id: 1, score: 50, rewards: [['RUBY', 1]] },
+      { id: 2, score: 100, rewards: [['RUBY', 2]] },
+      { id: 3, score: 200, rewards: [['RUBY', 3]] },
+    ] },
+    YuanDanFoodPassCfg: { data: [
+      { rwdId: 1, reqScore: 50, freeReward: [['RUBY', 1]], payReward: [['RUBY', 2]] },
+      { rwdId: 2, reqScore: 100, freeReward: [['RUBY', 1]], payReward: [['RUBY', 2]] },
+    ] },
+    YuanDanFoodRankCfg: { data: [
+      { season: 1, rank: 1, rewards: [['RUBY', 1]] },
+      { season: 1, rank: 10, rewards: [['RUBY', 1]] },
     ] },
     YuanDanCakeLotteryCfg: { data: [
       { id: 20, choiceRewardId: 0, fixedReward: [['活动26双旦_货币', 2]] },
@@ -79,6 +96,7 @@ const adConfig = {
     YuanDanLimitPackCfg: { data: [
       ...config.tables.YuanDanLimitPackCfg.data,
       { instanceId: 1, packId: 1006, price: -1, dailyLimitCount: 1, name: '免费圣诞星愿礼包·广告' },
+      { instanceId: 2, packId: 2006, price: -1, dailyLimitCount: 1, name: '免费盛宴狂欢礼包·广告' },
     ] },
   },
 };
@@ -91,6 +109,13 @@ const cakeCost = '活动26双旦_抽奖券';
 const makeCakeDetail = (overrides = {}) => ({
   cakeScore: 100, claimedId: 0, times: 3, cost: { id: cakeCost, num: 1 },
   minScore: 30, maxScore: 50, layer: 2, selectUsed: {}, topTimes: 0, ...overrides,
+});
+const makeFoodDetail = (overrides = {}) => ({
+  score: 0, claimedId: 0, todayFood: [1, 2, 3], makeTimes: 0,
+  normalScore: 40, recommendScore: 50, dailyAskLimit: 10, dailyAid: 0, aidScorePerItem: 10,
+  recommendReward: { type: 1, id: '活动26双旦_货币', num: 5 },
+  normalReward: { type: 1, id: '活动26双旦_货币', num: 4 },
+  ...overrides,
 });
 
 function makeFestival(extra = {}) {
@@ -112,6 +137,7 @@ function makeFestival(extra = {}) {
       sub(20, { koiDetail: { today: { ticket: [] }, drawTime: at + 3600 } }),
       sub(31, { mergeParty: { cost: { id: '活动26双旦_采摘篮', num: 1 } } }),
       sub(19, { instanceId: 1, cakeDetail: makeCakeDetail() }),
+      sub(21, { foodDetail: makeFoodDetail() }),
     ],
     ...extra,
   };
@@ -134,7 +160,9 @@ function makeClient(handlers = {}, festivals = [makeFestival()]) {
 
 const ledgerFor = name => createUsageLedger('double-dan-' + name, { file: path.join(folder, name + '.json') });
 function context(key, ledger, rows = [], extra = {}) {
-  return { key, label: '双旦活动', enabled: () => true, ledger, player, report: entry => rows.push(entry), ...extra };
+  const base = { key, label: '双旦活动', enabled: () => true, ledger, player, report: entry => rows.push(entry) };
+  if (key === 'doubleDanFoodAid' && !Object.hasOwn(extra, 'settings')) base.settings = () => foodAidSettings();
+  return { ...base, ...extra };
 }
 
 function wishClient(festival, { stock = 0, rank = null, spin = null, offsetMs = 0 } = {}) {
@@ -177,6 +205,124 @@ function wishClient(festival, { stock = 0, rank = null, spin = null, offsetMs = 
   };
   return { client, calls, get stock() { return itemCount; }, setStock(value) { itemCount = value; } };
 }
+
+function foodClient(festival, { stock = {}, rank = null, make = null } = {}) {
+  const calls = [];
+  const detail = festival.subActivity.find(sub => sub.subActivityType === 21).foodDetail;
+  const items = { ...stock };
+  const client = {
+    connected: true, serverClockOffsetMs: 0, festivals: [festival],
+    async request(name, body, response) {
+      assert(protocol[name], name + ' 应存在于真实协议');
+      assert(protocol[response], response + ' 应存在于真实协议');
+      calls.push({ name, body, response });
+      if (name === 'QueryFoodDetailRequest') return { detail };
+      if (name === 'AllItemRequest') {
+        return { items: Object.entries(items).map(([itemId, num]) => ({ itemId, num })) };
+      }
+      if (name === 'ActivityRankRequest') {
+        const value = typeof rank === 'function' ? rank(body, calls) : rank;
+        return value == null ? { item: [], page: 1, totalPage: 1 }
+          : { item: [], myItem: { rank: value, score: detail.score }, page: 1, totalPage: 1 };
+      }
+      if (name === 'MakeFoodRequest') {
+        if (make) {
+          const custom = make(body, calls);
+          if (custom?.throwError) throw custom.throwError;
+          if (custom) return custom.reply;
+        }
+        const recipe = config.tables.YuanDanFoodCfg.data.find(row => row.id === body.foodId);
+        const per = body.foodId === detail.todayFood[0] ? detail.recommendScore : detail.normalScore;
+        for (const [itemId, need] of recipe.ingredients) items[itemId] = (items[itemId] ?? 0) - need * body.count;
+        detail.score += per * body.count;
+        detail.makeTimes += body.count;
+        return { activityId: wire, score: detail.score, gained: per * body.count,
+          isRecommended: body.foodId === detail.todayFood[0], reward: { asset: [] } };
+      }
+      throw new Error('未预期的请求 ' + name);
+    },
+  };
+  return { client, calls, detail, get stock() { return items; } };
+}
+
+function foodAidClient(festival, {
+  stock = {}, asks = [], mine = [], score = 0, dailyAid = mine.length, dailyAskLimit = 10, aidScore = 10, onHelp = null,
+} = {}) {
+  const calls = [];
+  const detail = festival.subActivity.find(sub => sub.subActivityType === 21).foodDetail;
+  detail.score = score;
+  detail.dailyAid = dailyAid;
+  detail.dailyAskLimit = dailyAskLimit;
+  detail.aidScorePerItem = aidScore;
+  const items = { ...stock };
+  const askList = asks.map(row => ({ ...row }));
+  const myList = mine.map(row => ({ ...row }));
+  let nextReqId = 9000;
+  const client = {
+    connected: true, serverClockOffsetMs: 0, festivals: [festival],
+    async request(name, body, response) {
+      const names = Array.isArray(response) ? response : [response];
+      assert(protocol[name], name + ' 应存在于真实协议');
+      for (const one of names) assert(protocol[one], one + ' 应存在于真实协议');
+      calls.push({ name, body, response });
+      if (name === 'QueryFoodDetailRequest') return { detail };
+      if (name === 'AllItemRequest') return { items: Object.entries(items).map(([itemId, num]) => ({ itemId, num })) };
+      if (name === 'MyGuildAidRequest') {
+        assert.equal(body.type, 1);
+        return { aids: myList.map(row => ({ ...row })) };
+      }
+      if (name === 'GuildAidListRequest') {
+        assert.equal(body.type, 1);
+        return { askItems: askList.map(row => ({ ...row })), lastReadAskTime: 0 };
+      }
+      if (name === 'GotMyGuildAidRequest') {
+        assert.equal(body.type, 1);
+        const ready = myList.filter(row => row.helper);
+        const reward = [];
+        for (const row of ready) {
+          items[row.reqItemId] = (items[row.reqItemId] ?? 0) + 1;
+          reward.push({ id: row.reqItemId, num: 1 });
+          detail.dailyAid = Math.max(0, detail.dailyAid - 1);
+        }
+        for (let i = myList.length - 1; i >= 0; i--) if (myList[i].helper) myList.splice(i, 1);
+        return { reward: { asset: reward } };
+      }
+      if (name === 'GuildAidHelpRequest') {
+        assert.equal(body.type, 1);
+        if (onHelp) {
+          const custom = onHelp(body, calls);
+          if (custom?.throwError) throw custom.throwError;
+          if (custom) return custom.reply;
+        }
+        for (const id of body.reqId) {
+          const reqId = Number(id.low);
+          const index = askList.findIndex(row => row.reqId === reqId);
+          if (index < 0) continue;
+          const [row] = askList.splice(index, 1);
+          items[row.reqItemId] = Math.max(0, (items[row.reqItemId] ?? 0) - 1);
+          detail.score += detail.aidScorePerItem;
+        }
+        return { reward: { asset: [] } };
+      }
+      throw new Error('未预期的请求 ' + name);
+    },
+    async sendWatch(name, body) {
+      calls.push({ name, body, watch: true });
+      assert.equal(name, 'GuildAidAskRequest');
+      assert(protocol[name], name + ' 应存在于真实协议');
+      assert.equal(body.type, 1);
+      myList.push({ reqId: nextReqId++, reqItemId: body.reqItemId, endTime: now() + 3600, askTime: now() });
+      detail.dailyAid += 1;
+      return { sent: nextReqId, name };
+    },
+  };
+  return { client, calls, detail, items, asks: askList, mine: myList };
+}
+
+const foodAidSettings = (extra = {}) => ({ eventActions: {
+  doubleDanFoodRequestMaterial: '', doubleDanFoodRequestCount: 10, doubleDanFoodHelpMode: 'all',
+  doubleDanFoodHelpCount: 20, doubleDanFoodHelpMembers: [], ...extra,
+} });
 
 function beijingNightScheduler(serverNow, deferred = []) {
   const next = Math.floor((serverNow + 28800) / 86400) * 86400 - 28800 + 86400;
@@ -301,10 +447,17 @@ try {
     const ledger = ledgerFor('deal'), rows = [];
     await doubleDanActivity(client, config, context('doubleDanDeal', ledger, rows));
     const deal = calls.filter(call => call.name === 'ClaimDailyCombGiftRequest');
-    assert.equal(deal.length, 2);
-    assert.deepEqual(deal.map(call => call.body.instanceId).sort(), [1, 2]);
-    assert.deepEqual(festival.subActivity.filter(sub => sub.subActivityType === 6).map(sub => sub.dailyCombGift.boughtGiftId), [[1000], [1000]]);
+    assert.equal(deal.length, 1);
+    assert.deepEqual(deal.map(call => call.body.instanceId), [1]);
+    assert.deepEqual(festival.subActivity.filter(sub => sub.subActivityType === 6).map(sub => sub.dailyCombGift.boughtGiftId), [[1000], []]);
     await doubleDanActivity(client, config, context('doubleDanDeal', ledger, rows));
+    assert.equal(calls.filter(call => call.name === 'ClaimDailyCombGiftRequest').length, 1);
+    await doubleDanActivity(client, config, context('doubleDanFeastDeal', ledger, rows));
+    const feastDeal = calls.filter(call => call.name === 'ClaimDailyCombGiftRequest');
+    assert.equal(feastDeal.length, 2);
+    assert.deepEqual(feastDeal.map(call => call.body.instanceId), [1, 2]);
+    assert.deepEqual(festival.subActivity.filter(sub => sub.subActivityType === 6).map(sub => sub.dailyCombGift.boughtGiftId), [[1000], [1000]]);
+    await doubleDanActivity(client, config, context('doubleDanFeastDeal', ledger, rows));
     assert.equal(calls.filter(call => call.name === 'ClaimDailyCombGiftRequest').length, 2);
   });
 
@@ -606,6 +759,12 @@ try {
     assert(status.lines.some(line => line.includes('今日号码')));
     assert(status.lines.some(line => line.includes('圣诞派对')));
     assert(status.lines.some(line => line.includes('圣诞派对战令')));
+    assert(status.lines.some(line => line.includes('美食盛宴')));
+    assert(status.lines.some(line => line.includes('美食积分奖励')));
+    assert(status.lines.some(line => line.includes('美食战令')));
+    assert(status.lines.some(line => line.includes('美食今日排名')));
+    assert(status.lines.some(line => line.includes('超值礼包')));
+    assert(status.lines.some(line => line.includes('美食互助') && line.includes('0/10')));
   });
 
   await test('已结束的圣诞派对战令不会再被状态行标成可领', async () => {
@@ -934,6 +1093,559 @@ try {
     assert.equal(context.savingDoubleDanWishTargets.size, 0);
     assert(wrapper);
     assert(script.includes("task.key !== 'doubleDanMakeWish'"), '自动许愿任务不渲染独立的自动运行开关');
+  });
+
+  await test('双旦活动任务分为圣诞狂欢、破浪迎新、圣诞星愿三组且覆盖全部任务', () => {
+    assert.deepEqual(doubleDanTaskGroups.map(group => group.label), ['圣诞狂欢', '破浪迎新', '圣诞星愿']);
+    const grouped = doubleDanTaskGroups.flatMap(group => group.taskKeys);
+    assert.deepEqual([...grouped].sort(), [...doubleDanTaskKeys].sort());
+    assert.equal(new Set(grouped).size, grouped.length);
+    const newYear = doubleDanTaskGroups.find(group => group.key === 'newYear');
+    for (const key of ['doubleDanMakeFood', 'doubleDanFeastPack', 'doubleDanFoodPass', 'doubleDanFoodScore', 'doubleDanFeastDeal']) {
+      assert(newYear.taskKeys.includes(key), key);
+    }
+  });
+
+  await test('美食盛宴做菜目标默认不做菜，旧存档补默认值，策略同步控制任务开关且非法值被拒绝', () => {
+    const settings = defaultSettings();
+    assert.equal(settings.eventActions.doubleDanFoodTarget, 'none');
+    assert.equal(settings.schedule.doubleDanMakeFood, false);
+    assert.deepEqual([...doubleDanFoodTargets], ['none', 'daily', '1', '2', '3', '10', '20', '50', '100']);
+    for (const target of doubleDanFoodTargets) {
+      settings.eventActions.doubleDanFoodTarget = target;
+      const validated = validateSettings(settings);
+      assert.equal(validated.eventActions.doubleDanFoodTarget, target);
+      assert.equal(validated.schedule.doubleDanMakeFood, target !== 'none');
+    }
+    const legacy = structuredClone(settings);
+    delete legacy.eventActions.doubleDanFoodTarget;
+    delete legacy.schedule.doubleDanMakeFood;
+    assert.equal(validateSettings(legacy).eventActions.doubleDanFoodTarget, 'none');
+    assert.equal(validateSettings(legacy).schedule.doubleDanMakeFood, false);
+    legacy.eventActions.doubleDanFoodTarget = '20';
+    assert.equal(validateSettings(legacy).eventActions.doubleDanFoodTarget, '20');
+    assert.equal(validateSettings(legacy).schedule.doubleDanMakeFood, true);
+    settings.eventActions.doubleDanFoodTarget = 'not-a-target';
+    assert.throws(() => validateSettings(settings), /有效选项/);
+  });
+
+  await test('破浪迎新任务按 instanceId=2 判断可用，圣诞狂欢任务按 instanceId=1', () => {
+    const festival = makeFestival();
+    assert(isActivityTaskAvailable('doubleDanFeastPack', { festivals: [festival] }));
+    assert(isActivityTaskAvailable('doubleDanFeastDeal', { festivals: [festival] }));
+    assert(isActivityTaskAvailable('doubleDanMakeFood', { festivals: [festival] }));
+    const noFeast = makeFestival();
+    noFeast.subActivity = noFeast.subActivity.filter(sub => !(sub.subActivityType === 10 && Number(sub.instanceId) === 2));
+    assert(!isActivityTaskAvailable('doubleDanFeastPack', { festivals: [noFeast] }));
+    assert(isActivityTaskAvailable('doubleDanWish', { festivals: [noFeast] }));
+    const noCarnival = makeFestival();
+    noCarnival.subActivity = noCarnival.subActivity.filter(sub => !(sub.subActivityType === 10 && Number(sub.instanceId) === 1));
+    assert(!isActivityTaskAvailable('doubleDanWish', { festivals: [noCarnival] }));
+    assert(isActivityTaskAvailable('doubleDanFeastPack', { festivals: [noCarnival] }));
+    const noCarnivalDeal = makeFestival();
+    noCarnivalDeal.subActivity = noCarnivalDeal.subActivity.filter(sub => !(sub.subActivityType === 6 && Number(sub.instanceId) === 1));
+    assert(!isActivityTaskAvailable('doubleDanDeal', { festivals: [noCarnivalDeal] }));
+    assert(isActivityTaskAvailable('doubleDanFeastDeal', { festivals: [noCarnivalDeal] }));
+    const noFeastDeal = makeFestival();
+    noFeastDeal.subActivity = noFeastDeal.subActivity.filter(sub => !(sub.subActivityType === 6 && Number(sub.instanceId) === 2));
+    assert(!isActivityTaskAvailable('doubleDanFeastDeal', { festivals: [noFeastDeal] }));
+    assert(isActivityTaskAvailable('doubleDanDeal', { festivals: [noFeastDeal] }));
+    const noFood = makeFestival();
+    noFood.subActivity = noFood.subActivity.filter(sub => sub.subActivityType !== 21);
+    for (const key of ['doubleDanMakeFood', 'doubleDanFoodPass', 'doubleDanFoodScore']) {
+      assert(!isActivityTaskAvailable(key, { festivals: [noFood] }), key);
+    }
+  });
+
+  await test('美食盛宴每天只做推荐菜品，按食材上限制作且不碰普通菜', async () => {
+    const festival = makeFestival();
+    const food = foodClient(festival, { stock: { 食材A: 5, 食材B: 2 } });
+    const ledger = ledgerFor('food-daily'), rows = [];
+    await doubleDanActivity(food.client, config, context('doubleDanMakeFood', ledger, rows, {
+      settings: () => ({ eventActions: { doubleDanFoodTarget: 'daily' } }),
+    }));
+    const makes = food.calls.filter(call => call.name === 'MakeFoodRequest');
+    assert.equal(makes.length, 1);
+    assert.equal(makes[0].body.foodId, 1, '只做 todayFood[0] 推荐菜');
+    assert.equal(makes[0].body.count, 2, '按食材上限制作');
+    assert.equal(food.detail.score, 100);
+    assert.equal(food.detail.makeTimes, 2);
+    await doubleDanActivity(food.client, config, context('doubleDanMakeFood', ledger, rows, {
+      settings: () => ({ eventActions: { doubleDanFoodTarget: 'daily' } }),
+    }));
+    assert.equal(food.calls.filter(call => call.name === 'MakeFoodRequest').length, 1, '食材不足后不再制作');
+  });
+
+  await test('美食盛宴排名目标逐份做菜并复查日榜，达标后停止', async () => {
+    const festival = makeFestival();
+    let rank = 20;
+    const food = foodClient(festival, {
+      stock: { 食材A: 10, 食材B: 10 },
+      rank: () => rank,
+      make: () => { rank = 8; return null; },
+    });
+    const ledger = ledgerFor('food-rank'), rows = [];
+    const deferred = [];
+    await doubleDanActivity(food.client, config, context('doubleDanMakeFood', ledger, rows, {
+      settings: () => ({ eventActions: { doubleDanFoodTarget: '10' } }),
+      scheduler: { nextDay: () => now() + 86400, defer: (key, until) => deferred.push({ key, until }) },
+    }));
+    const makes = food.calls.filter(call => call.name === 'MakeFoodRequest');
+    assert.equal(makes.length, 1);
+    assert.equal(makes[0].body.foodId, 1);
+    assert.equal(makes[0].body.count, 1);
+    assert.equal(food.detail.score, 50);
+    assert(deferred.some(item => item.key === 'doubleDanMakeFood' && item.until === now() + 86400));
+    assert(food.calls.filter(call => call.name === 'ActivityRankRequest').length >= 2, '做菜后复查排名');
+
+    const reached = makeFestival();
+    const already = foodClient(reached, { stock: { 食材A: 10, 食材B: 10 }, rank: 5 });
+    const reachedRows = [];
+    await doubleDanActivity(already.client, config, context('doubleDanMakeFood', ledgerFor('food-rank-met'), reachedRows, {
+      settings: () => ({ eventActions: { doubleDanFoodTarget: '10' } }),
+    }));
+    assert.equal(already.calls.filter(call => call.name === 'MakeFoodRequest').length, 0, '已达标不再做菜');
+    assert(reachedRows.some(entry => entry.skipped && /已达到/.test(entry.reason)));
+
+    const unranked = makeFestival();
+    let unrankedValue = null;
+    const first = foodClient(unranked, {
+      stock: { 食材A: 10, 食材B: 10 },
+      rank: () => unrankedValue,
+      make: () => { unrankedValue = 3; return null; },
+    });
+    await doubleDanActivity(first.client, config, context('doubleDanMakeFood', ledgerFor('food-rank-unranked'), [], {
+      settings: () => ({ eventActions: { doubleDanFoodTarget: '10' } }),
+    }));
+    assert.equal(first.calls.filter(call => call.name === 'MakeFoodRequest').length, 1, '未上榜先做一份再复查');
+  });
+
+  await test('美食积分奖励按 claimedId 依次领取并校验 ClaimAccumulateRewardResponse', async () => {
+    const festival = makeFestival();
+    const detail = festival.subActivity.find(sub => sub.subActivityType === 21).foodDetail;
+    detail.score = 120; detail.claimedId = 0;
+    const { client, calls } = makeClient({
+      QueryFoodDetailRequest: () => ({ detail }),
+      ClaimFoodRewardRequest: body => {
+        assert.deepEqual(body, { activityId: wire });
+        const next = detail.claimedId + 1;
+        detail.claimedId = next;
+        return { claimedId: next, reward: { asset: [{ id: 'RUBY', num: 1 }] } };
+      },
+    }, [festival]);
+    const ledger = ledgerFor('food-score'), rows = [];
+    await doubleDanActivity(client, config, context('doubleDanFoodScore', ledger, rows));
+    const claims = calls.filter(call => call.name === 'ClaimFoodRewardRequest');
+    assert.equal(claims.length, 2);
+    assert(claims.every(call => call.response === 'ClaimAccumulateRewardResponse'));
+    assert.equal(detail.claimedId, 2);
+    await doubleDanActivity(client, config, context('doubleDanFoodScore', ledger, rows));
+    assert.equal(calls.filter(call => call.name === 'ClaimFoodRewardRequest').length, 2, '120 分不能领 200 分档');
+  });
+
+  await test('美食战令按 type=8 领取已达标档位，已购通行证时一并领取付费奖励', async () => {
+    const festival = makeFestival();
+    const state = { got: [], activePay: true, score: 120, endTime: now() + 3600 };
+    const { client, calls } = makeClient({
+      BattlePassRequest: body => { assert.equal(body.type, 8); return state; },
+      BattlePassGotRewardRequest: body => {
+        assert.equal(body.type, 8);
+        state.got = [
+          { id: 1, freeGot: true, payGot: true },
+          { id: 2, freeGot: true, payGot: true },
+        ];
+        return { got: state.got, reward: { asset: [{ id: 'RUBY', num: 1 }] } };
+      },
+    }, [festival]);
+    const ledger = ledgerFor('food-pass'), rows = [];
+    await doubleDanActivity(client, config, context('doubleDanFoodPass', ledger, rows));
+    const claims = calls.filter(call => call.name === 'BattlePassGotRewardRequest');
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].body.type, 8);
+    assert.equal(claims[0].response, 'BattlePassGotRewardResponse');
+  });
+
+  await test('破浪迎新超值礼包只领 instanceId=2 的免费与广告礼包', async () => {
+    const festival = makeFestival();
+    const group = festival.subActivity.find(sub => sub.subActivityType === 10 && Number(sub.instanceId) === 2);
+    const other = festival.subActivity.find(sub => sub.subActivityType === 10 && Number(sub.instanceId) === 1);
+    const { client, calls } = makeClient({
+      ClaimFreeSelectGiftRequest: body => {
+        assert.deepEqual(body, { activityId: wire, giftId: 2000 });
+        return reward();
+      },
+      FirstChargeRequest: () => ({ firstCharge: { record: [] } }),
+      WatchAdvRequest: body => { assert.deepEqual(body, { type: 3, id: 2006 }); return {}; },
+      GotAdvRewardRequest: body => {
+        assert.deepEqual(body, { type: 3, id: 2006 });
+        return reward();
+      },
+    }, [festival]);
+    const ledger = ledgerFor('feast-pack'), rows = [];
+    await doubleDanActivity(client, adConfig, adContext('doubleDanFeastPack', ledger, rows));
+    assert.equal(calls.filter(call => call.name === 'ClaimFreeSelectGiftRequest').length, 1);
+    assert.equal(calls.filter(call => call.name === 'WatchAdvRequest').length, 1);
+    assert.equal(calls.filter(call => call.name === 'GotAdvRewardRequest').length, 1);
+    assert.equal(group.dailySelectGift.boughtTimes[2000], 1);
+    assert.equal(group.dailySelectGift.boughtTimes[2006], 1);
+    assert.deepEqual(other.dailySelectGift.boughtTimes, {}, '不碰圣诞星愿 instanceId=1');
+  });
+
+  await test('活动页美食做菜目标控件显示全部选项并保存到对应账号接口', async () => {
+    const script = fs.readFileSync(new URL('../src/ui/activities.js', import.meta.url), 'utf8');
+    const start = script.indexOf('function foodTargetSelect(');
+    const end = script.indexOf('\nfunction syncActivityTask(', start);
+    assert(start >= 0 && end > start);
+    const calls = [], errors = [];
+    const select = {
+      value: '', disabled: false, options: [],
+      appendChild(option) { this.options.push(option); return option; },
+      setAttribute() {},
+    };
+    let rejectCall = false;
+    const context = {
+      activitiesData: { doubleDanFoodTarget: 'none' }, activitiesAccount: 'acc',
+      savingDoubleDanFoodTargets: new Set(),
+      component(tag) {
+        assert.equal(tag, 'ui-select');
+        return { classList: { add() {} }, querySelector: name => { assert.equal(name, 'select'); return select; } };
+      },
+      el(tag, cls, text) { return { tag, cls, text, value: '', appendChild() {} }; },
+      async call(url, options) {
+        calls.push({ url, method: options.method, body: JSON.parse(options.body) });
+        if (rejectCall) throw new Error('保存失败');
+        return { doubleDanFoodTarget: JSON.parse(options.body).doubleDanFoodTarget };
+      },
+      mutateConsoleValue(slice, key, change) {
+        assert.equal(slice, 'activities'); assert.equal(key, 'activitiesData'); change(context.activitiesData);
+      },
+      reportError(error) { errors.push(error.message); },
+    };
+    const foodTargetSelect = vm.runInNewContext(script.slice(start, end) + '\nfoodTargetSelect;', context);
+    const wrapper = foodTargetSelect('acc');
+    assert.deepEqual(select.options.map(option => [option.value, option.text]),
+      [['none', '不做菜'], ['daily', '每天只做推荐菜品'], ['1', '排名第一'], ['2', '排名前2'], ['3', '排名前3'],
+        ['10', '排名前10'], ['20', '排名前20'], ['50', '排名前50'], ['100', '排名前100']]);
+    assert.equal(select.value, 'none');
+    select.value = 'daily';
+    await select.onchange();
+    assert.deepEqual(calls[0], { url: '/api/loop/double-dan-food-target?account=acc', method: 'POST', body: { doubleDanFoodTarget: 'daily' } });
+    assert.equal(context.activitiesData.doubleDanFoodTarget, 'daily');
+    assert.equal(select.disabled, false);
+    assert.equal(context.savingDoubleDanFoodTargets.size, 0);
+    rejectCall = true;
+    select.value = '20';
+    await select.onchange();
+    assert.equal(select.value, 'daily');
+    assert.equal(context.activitiesData.doubleDanFoodTarget, 'daily');
+    assert.equal(errors[0], '保存失败');
+    assert.equal(context.savingDoubleDanFoodTargets.size, 0);
+    assert(wrapper);
+    assert(script.includes("task.key !== 'doubleDanMakeFood'"), '自动做菜任务不渲染独立的自动运行开关');
+    assert(script.includes('function renderActivityTasks('), '活动页按三组折叠渲染双旦任务');
+    assert(script.includes('doubleDanGroups'), '活动页使用服务器下发的分组');
+  });
+
+  await test('活动页把双旦任务渲染为三个可折叠分组并保持任务顺序', () => {
+    const script = fs.readFileSync(new URL('../src/ui/activities.js', import.meta.url), 'utf8');
+    const start = script.indexOf('function renderActivityTasks(');
+    const end = script.indexOf('\nfunction renderActivityTask(', start);
+    assert(start >= 0 && end > start);
+    const el = (tag, cls, text) => ({
+      tag, cls, text, children: [], dataset: {}, open: false,
+      addEventListener(type, handler) { this['on' + type] = handler; },
+      appendChild(child) { this.children.push(child); return child; },
+    });
+    const tasks = doubleDanTaskKeys.map(key => ({ key, label: key }));
+    const rendered = [];
+    const box = el('div');
+    const context = {
+      activitiesData: { doubleDanGroups: doubleDanTaskGroups },
+      activitiesAccount: 'acc',
+      expandedDoubleDanGroups: new Map(),
+      el,
+      renderActivityTask(container, row, task) { rendered.push({ container, task }); },
+    };
+    const renderActivityTasks = vm.runInNewContext(script.slice(start, end) + '\nrenderActivityTasks;', context);
+    renderActivityTasks(box, { taskKeys: doubleDanTaskKeys }, tasks);
+    const groups = box.children.filter(child => child.tag === 'details');
+    assert.equal(groups.length, 3);
+    assert.deepEqual(groups.map(group => group.dataset.doubleDanGroup), ['carnival', 'newYear', 'wish']);
+    assert.deepEqual(groups.map(group => group.children[0].text), ['圣诞狂欢', '破浪迎新', '圣诞星愿']);
+    assert.equal(rendered.length, doubleDanTaskKeys.length);
+    for (const group of groups) {
+      assert.equal(group.children.filter(child => child.tag === 'summary').length, 1);
+      const definition = doubleDanTaskGroups.find(entry => entry.key === group.dataset.doubleDanGroup);
+      assert.deepEqual(rendered.filter(item => item.container === group).map(item => item.task.key), definition.taskKeys);
+    }
+    groups[0].open = true;
+    groups[0].ontoggle();
+    const box2 = el('div');
+    renderActivityTasks(box2, { taskKeys: doubleDanTaskKeys }, tasks);
+    const groups2 = box2.children.filter(child => child.tag === 'details');
+    assert.equal(groups2[0].open, true, '分组展开状态在重绘后保留');
+    assert.equal(groups2[1].open, false);
+  });
+
+  await test('食材互助任务只在联盟内且美食盛宴开放时执行', async () => {
+    const festival = makeFestival();
+    const state = foodAidClient(festival, { stock: { 食材C: 1 } });
+    const noGuildRows = [];
+    await doubleDanActivity(state.client, config, context('doubleDanFoodAid', ledgerFor('food-aid-noguild'), noGuildRows));
+    assert.equal(state.calls.length, 0, '未加入联盟不发送请求');
+    assert(noGuildRows.some(entry => entry.skipped && /未加入联盟/.test(entry.reason)));
+    const closed = makeFestival();
+    closed.subActivity.find(sub => sub.subActivityType === 21).closeTime = now() - 1;
+    const closedState = foodAidClient(closed, { stock: { 食材C: 1 } });
+    const closedRows = [];
+    await doubleDanActivity(closedState.client, config, context('doubleDanFoodAid', ledgerFor('food-aid-closed'), closedRows,
+      { player: { ...player, guildId: '123' } }));
+    assert.equal(closedState.calls.length, 0, '美食盛宴未开放不发送请求');
+    assert(closedRows.some(entry => entry.skipped && /未开放/.test(entry.reason)));
+    assert(isActivityTaskAvailable('doubleDanFoodAid', { festivals: [festival] }));
+    assert(!isActivityTaskAvailable('doubleDanFoodAid', { festivals: [closed] }));
+  });
+
+  await test('食材互助领取已收到食材、用推荐菜余量外的食材帮助盟友并为推荐菜补缺', async () => {
+    const festival = makeFestival();
+    const state = foodAidClient(festival, {
+      stock: { 食材A: 0, 食材B: 0, 食材C: 2 },
+      mine: [{ reqId: 701, reqItemId: '食材B', endTime: now() + 3600, askTime: now(),
+        helper: { playerId: '9001', nickname: '盟友甲' } }],
+      asks: [
+        { reqId: 801, reqItemId: '食材C', endTime: now() + 7200, askTime: now(), asker: { playerId: '9002', nickname: '盟友乙' } },
+        { reqId: 802, reqItemId: '食材A', endTime: now() + 7200, askTime: now(), asker: { playerId: '9003', nickname: '盟友丙' } },
+        { reqId: 803, reqItemId: '食材B', endTime: now() + 7200, askTime: now(), asker: { playerId: '9004', nickname: '盟友丁' } },
+      ],
+    });
+    const ledger = ledgerFor('food-aid'), rows = [];
+    const aidContext = () => context('doubleDanFoodAid', ledger, rows, { player: { ...player, guildId: '123' } });
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GotMyGuildAidRequest').length, 1);
+    assert(rows.some(entry => entry.label?.includes('今日求助次数') && /游戏今日已求助 1\/10/.test(entry.reason ?? '')), '执行时输出今日求助次数');
+    assert.equal(state.detail.score, 10, '帮助一次增加 10 分');
+    const helps = state.calls.filter(call => call.name === 'GuildAidHelpRequest');
+    assert.equal(helps.length, 1);
+    assert.deepEqual(helps[0].body.reqId.map(id => Number(id.low)), [801], '只帮助余量食材，保留推荐菜所需');
+    assert.equal(helps[0].body.type, 1);
+    const asks = state.calls.filter(call => call.name === 'GuildAidAskRequest');
+    assert.equal(asks.length, 1);
+    assert.deepEqual(asks[0].body, { reqItemId: '食材A', type: 1 });
+    assert.equal(state.items['食材B'], 1, '领取的食材入账');
+    assert.equal(state.items['食材C'], 1, '帮助消耗一份食材');
+    assert.equal(state.detail.dailyAid, 1);
+    assert.equal(state.mine.length, 1);
+    assert.equal(state.mine[0].reqItemId, '食材A');
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidHelpRequest').length, 1, '保留的食材不再赠送');
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidAskRequest').length, 1, '已在求助中的食材不重复发布');
+  });
+
+  await test('食材求助遵守游戏每日未领取求助上限', async () => {
+    const festival = makeFestival();
+    const mine = Array.from({ length: 9 }, (_, index) => ({
+      reqId: 100 + index, reqItemId: '食材C', endTime: now() + 3600, askTime: now(),
+    }));
+    const state = foodAidClient(festival, { stock: { 食材B: 1 }, mine, asks: [] });
+    const ledger = ledgerFor('food-aid-limit'), rows = [];
+    const aidContext = () => context('doubleDanFoodAid', ledger, rows, { player: { ...player, guildId: '123' } });
+    await doubleDanActivity(state.client, config, aidContext());
+    const asks = state.calls.filter(call => call.name === 'GuildAidAskRequest');
+    assert.equal(asks.length, 1, '只剩一个求助名额');
+    assert.deepEqual(asks[0].body, { reqItemId: '食材A', type: 1 });
+    assert.equal(state.detail.dailyAid, 10);
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidAskRequest').length, 1, '达到上限后不再求助');
+  });
+
+  await test('食材互助赠送结果待确认时保留账本，不重复赠送同一求助', async () => {
+    const festival = makeFestival();
+    const state = foodAidClient(festival, {
+      stock: { 食材C: 1, 食材B: 1 },
+      asks: [{ reqId: 811, reqItemId: '食材C', endTime: now() + 7200, askTime: now(),
+        asker: { playerId: '9005', nickname: '盟友戊' } }],
+      onHelp: () => ({ reply: { reward: { asset: [] } } }),
+    });
+    const ledger = ledgerFor('food-aid-unknown'), rows = [];
+    const aidContext = () => context('doubleDanFoodAid', ledger, rows, { player: { ...player, guildId: '123' } });
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidHelpRequest').length, 1);
+    assert(rows.some(entry => entry.ok === false && entry.status === 'unknown'));
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidHelpRequest').length, 1, '同一求助不重复赠送');
+  });
+
+  await test('食材互助延后检查按秒计算，一次执行后不会长时间不再检查', async () => {
+    const festival = makeFestival();
+    const state = foodAidClient(festival, { stock: { 食材C: 1 }, asks: [] });
+    const ledger = ledgerFor('food-aid-defer'), rows = [], deferred = [];
+    const before = Math.floor(Date.now() / 1000);
+    await doubleDanActivity(state.client, config, context('doubleDanFoodAid', ledger, rows, {
+      player: { ...player, guildId: '123' },
+      scheduler: { defer: (key, until) => deferred.push({ key, until }) },
+    }));
+    const after = Math.floor(Date.now() / 1000);
+    assert.equal(deferred.length, 1);
+    assert.equal(deferred[0].key, 'doubleDanFoodAid');
+    assert(deferred[0].until >= before + 300 && deferred[0].until <= after + 300,
+      '下次检查应延后约 300 秒，而不是把 300 秒当成毫秒再乘 1000');
+  });
+
+  await test('食材互助配置默认值、旧存档迁移与校验', () => {
+    const settings = defaultSettings();
+    assert.equal(settings.eventActions.doubleDanFoodRequestMaterial, '');
+    assert.equal(settings.eventActions.doubleDanFoodRequestCount, 10);
+    assert.equal(settings.eventActions.doubleDanFoodHelpMode, 'all');
+    assert.equal(settings.eventActions.doubleDanFoodHelpCount, 20);
+    assert.deepEqual(settings.eventActions.doubleDanFoodHelpMembers, []);
+    const legacy = structuredClone(settings);
+    delete legacy.eventActions.doubleDanFoodRequestMaterial;
+    delete legacy.eventActions.doubleDanFoodRequestCount;
+    delete legacy.eventActions.doubleDanFoodHelpMode;
+    delete legacy.eventActions.doubleDanFoodHelpCount;
+    delete legacy.eventActions.doubleDanFoodHelpMembers;
+    const migrated = validateSettings(legacy).eventActions;
+    assert.equal(migrated.doubleDanFoodRequestMaterial, '');
+    assert.equal(migrated.doubleDanFoodRequestCount, 10);
+    assert.equal(migrated.doubleDanFoodHelpMode, 'all');
+    assert.equal(migrated.doubleDanFoodHelpCount, 20);
+    assert.deepEqual(migrated.doubleDanFoodHelpMembers, []);
+    const old = structuredClone(legacy);
+    old.eventActions.doubleDanFoodRequestMaterials = ['食材A', '食材B'];
+    const oldMigrated = validateSettings(old).eventActions;
+    assert.equal(oldMigrated.doubleDanFoodRequestMaterial, '食材A', '旧多选求助材料迁移为单选首项');
+    assert(!Object.hasOwn(oldMigrated, 'doubleDanFoodRequestMaterials'));
+    const good = structuredClone(settings);
+    good.eventActions.doubleDanFoodRequestMaterial = '食材A';
+    good.eventActions.doubleDanFoodRequestCount = 3;
+    good.eventActions.doubleDanFoodHelpMode = 'selected';
+    good.eventActions.doubleDanFoodHelpCount = 5;
+    good.eventActions.doubleDanFoodHelpMembers = ['9001', '9002'];
+    assert.deepEqual(validateSettings(good).eventActions.doubleDanFoodHelpMembers, ['9001', '9002']);
+    const badCount = structuredClone(good);
+    badCount.eventActions.doubleDanFoodRequestCount = 11;
+    assert.throws(() => validateSettings(badCount));
+    const badMode = structuredClone(good);
+    badMode.eventActions.doubleDanFoodHelpMode = 'x';
+    assert.throws(() => validateSettings(badMode));
+    const badMember = structuredClone(good);
+    badMember.eventActions.doubleDanFoodHelpMembers = ['abc'];
+    assert.throws(() => validateSettings(badMember));
+  });
+
+  await test('食材互助按指定材料与求助次数补足未领取求助，并遵守游戏上限', async () => {
+    const festival = makeFestival();
+    const state = foodAidClient(festival, {
+      stock: { 食材A: 5, 食材B: 5, 食材C: 5 }, mine: [], asks: [], dailyAid: 0,
+    });
+    const ledger = ledgerFor('food-aid-selected'), rows = [];
+    const aidContext = (extra = {}) => context('doubleDanFoodAid', ledger, rows, {
+      player: { ...player, guildId: '123' },
+      settings: () => foodAidSettings({ doubleDanFoodRequestMaterial: '食材C', doubleDanFoodRequestCount: 3,
+        doubleDanFoodHelpCount: 0, ...extra }),
+    });
+    await doubleDanActivity(state.client, config, aidContext());
+    const asks = state.calls.filter(call => call.name === 'GuildAidAskRequest');
+    assert.deepEqual(asks.map(call => call.body.reqItemId), ['食材C', '食材C', '食材C'], '按求助次数连续求助所选材料');
+    assert.equal(state.detail.dailyAid, 3);
+    assert(rows.some(entry => entry.label?.includes('今日求助次数') && /游戏今日已求助 0\/10/.test(entry.reason ?? '')));
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidAskRequest').length, 3, '达到求助次数后不再发布');
+    await doubleDanActivity(state.client, config, aidContext({ doubleDanFoodRequestCount: 5 }));
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidAskRequest').length, 5, '提高目标后只补差额');
+    assert.equal(state.detail.dailyAid, 5);
+    await doubleDanActivity(state.client, config, aidContext({ doubleDanFoodRequestCount: 20 }));
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidAskRequest').length, 10, '不超过游戏每日上限 10');
+    assert.equal(state.detail.dailyAid, 10);
+    const invalid = foodAidClient(makeFestival(), { stock: {}, mine: [], asks: [], dailyAid: 0 });
+    await doubleDanActivity(invalid.client, config, context('doubleDanFoodAid', ledgerFor('food-aid-invalid'), [], {
+      player: { ...player, guildId: '123' },
+      settings: () => foodAidSettings({ doubleDanFoodRequestMaterial: '不存在', doubleDanFoodRequestCount: 1, doubleDanFoodHelpCount: 0 }),
+    }));
+    assert.equal(invalid.calls.filter(call => call.name === 'GuildAidAskRequest').length, 0);
+  });
+
+  await test('食材互助按帮助对象与帮助次数限制赠送并优先指定盟友', async () => {
+    const festival = makeFestival();
+    const state = foodAidClient(festival, {
+      stock: { 食材C: 5 },
+      asks: [
+        { reqId: 821, reqItemId: '食材C', endTime: now() + 7200, askTime: now(), asker: { playerId: '9002', nickname: '盟友乙' } },
+        { reqId: 822, reqItemId: '食材C', endTime: now() + 7200, askTime: now(), asker: { playerId: '9003', nickname: '盟友丙' } },
+        { reqId: 823, reqItemId: '食材C', endTime: now() + 7200, askTime: now(), asker: { playerId: '9004', nickname: '盟友丁' } },
+      ],
+    });
+    const ledger = ledgerFor('food-aid-target'), rows = [];
+    const aidContext = (extra = {}) => context('doubleDanFoodAid', ledger, rows, {
+      player: { ...player, guildId: '123' },
+      settings: () => foodAidSettings({ doubleDanFoodRequestCount: 0, doubleDanFoodHelpCount: 2,
+        doubleDanFoodHelpMode: 'selected', doubleDanFoodHelpMembers: ['9003'], ...extra }),
+    });
+    await doubleDanActivity(state.client, config, aidContext());
+    let helps = state.calls.filter(call => call.name === 'GuildAidHelpRequest');
+    assert.equal(helps.length, 1);
+    assert.deepEqual(helps[0].body.reqId.map(id => Number(id.low)), [822], '只帮助指定盟友');
+    assert.equal(ledger.snapshot().counters.doubleDanFoodAidHelps, 1);
+    await doubleDanActivity(state.client, config, aidContext());
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidHelpRequest').length, 1, '指定盟友的求助已处理完');
+    await doubleDanActivity(state.client, config, aidContext({ doubleDanFoodHelpMode: 'all' }));
+    helps = state.calls.filter(call => call.name === 'GuildAidHelpRequest');
+    assert.equal(helps.length, 2, '全部盟友再帮助一位');
+    assert.deepEqual(helps[1].body.reqId.map(id => Number(id.low)), [821]);
+    assert.equal(ledger.snapshot().counters.doubleDanFoodAidHelps, 2);
+    await doubleDanActivity(state.client, config, aidContext({ doubleDanFoodHelpMode: 'all', doubleDanFoodHelpCount: 2 }));
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidHelpRequest').length, 2, '达到每日帮助次数后不再赠送');
+    await doubleDanActivity(state.client, config, aidContext({ doubleDanFoodHelpMode: 'all', doubleDanFoodHelpCount: 5 }));
+    assert.equal(state.calls.filter(call => call.name === 'GuildAidHelpRequest').length, 3, '提高帮助次数后继续赠送');
+    assert.deepEqual(state.calls.filter(call => call.name === 'GuildAidHelpRequest')[2].body.reqId.map(id => Number(id.low)), [823]);
+  });
+
+  await test('活动页食材互助配置保存到对应账号接口并在失败时恢复', async () => {
+    const script = fs.readFileSync(new URL('../src/ui/activities.js', import.meta.url), 'utf8');
+    const helperStart = script.indexOf('function foodAidSettingsView(');
+    const helperEnd = script.indexOf('\nfunction foodAidOptionsState(', helperStart);
+    const start = script.indexOf('async function saveDoubleDanFoodAid(');
+    const end = script.indexOf('\nfunction foodAidSettingsForm(', start);
+    assert(helperStart >= 0 && helperEnd > helperStart && start >= 0 && end > start);
+    const calls = [], errors = [];
+    let rejectCall = false;
+    const context = {
+      activitiesAccount: 'acc',
+      activitiesData: { doubleDanFoodAid: { requestMaterial: '', requestCount: 10, helpMode: 'all', helpCount: 20, helpMembers: [] } },
+      savingDoubleDanFoodAid: new Set(),
+      async call(url, options) {
+        calls.push({ url, method: options.method, body: JSON.parse(options.body) });
+        if (rejectCall) throw new Error('保存失败');
+        return { doubleDanFoodAid: JSON.parse(options.body) };
+      },
+      mutateConsoleValue(slice, key, change) {
+        assert.equal(slice, 'activities');
+        assert.equal(key, 'activitiesData');
+        change(context.activitiesData);
+      },
+      reportError(error) { errors.push(error.message); },
+      renderActivityDetail() {},
+    };
+    const code = script.slice(helperStart, helperEnd) + '\n' + script.slice(start, end) + '\nsaveDoubleDanFoodAid;';
+    const save = vm.runInNewContext(code, context);
+    const next = { requestMaterial: '食材A', requestCount: 3, helpMode: 'selected', helpCount: 5, helpMembers: ['9001'] };
+    await save('acc', next);
+    assert.deepEqual(calls[0], { url: '/api/loop/double-dan-food-aid?account=acc', method: 'POST', body: next });
+    assert.deepEqual(JSON.parse(JSON.stringify(context.activitiesData.doubleDanFoodAid)), next);
+    assert.equal(context.savingDoubleDanFoodAid.size, 0);
+    rejectCall = true;
+    const changed = { ...next, requestCount: 1 };
+    await save('acc', changed);
+    assert.deepEqual(calls[1].body, changed);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.activitiesData.doubleDanFoodAid)), next, '失败后恢复原配置');
+    assert.equal(errors[0], '保存失败');
+    assert.equal(context.savingDoubleDanFoodAid.size, 0);
+    assert(script.includes('function foodAidSettingsForm('));
+    assert(script.includes('function loadFoodAidOptions('));
+    assert(script.includes("key: 'doubleDanFoodHelpMembers'"));
+    assert(script.includes("selectField('帮助对象'"));
+    assert(script.includes("numberField('帮助次数'"));
+    assert(script.includes("numberField('求助次数'"));
   });
 
   console.log('双旦活动免费领取测试 ' + passed + '/' + passed + ' 通过');

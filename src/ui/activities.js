@@ -11,6 +11,7 @@ const activitySelections = new Map();
 const pendingActivities = new Set();
 const activityTaskEdits = new Map();
 const expandedActivityGroups = new Map();
+const expandedDoubleDanGroups = new Map();
 let merchantSettingsData = null, merchantSettingsOwner = null, merchantSettingsVersion = 0;
 let merchantSettingsStatus = '';
 const savingMerchantSettings = new Set();
@@ -28,6 +29,9 @@ let activityAutomationData = null, activityAutomationOwner = null, activityAutom
 let activityAutomationStatus = '';
 const savingActivityAutomation = new Set();
 const savingDoubleDanWishTargets = new Set();
+const savingDoubleDanFoodTargets = new Set();
+const savingDoubleDanFoodAid = new Set();
+const foodAidOptionsByAccount = new Map();
 const weekChipMessages = new Map();
 
 bindConsoleSlice('activities', { activitiesData, activitiesAccount, activitiesReceivedAt, selectedActivity, merchantSettingsData, merchantSettingsOwner, merchantSettingsStatus, heroRaidSettingsData, heroRaidSettingsOwner, heroRaidSettingsStatus, seaMerchantSettingsData, seaMerchantSettingsOwner, seaMerchantSettingsStatus, guildShipSettingsData, guildShipSettingsOwner, guildShipSettingsStatus, activityAutomationData, activityAutomationOwner, activityAutomationStatus }, state => {
@@ -312,9 +316,8 @@ function renderActivityDetail() {
       ended: '本期活动已结束。',
       unknown: '活动开放状态待同步，连接后刷新可核对最新时间。' };
     box.appendChild(el('p', 'dim', messages[activityLifecycle(row)] || '连接后刷新活动状态。'));
-    for (const task of (row.taskKeys || []).map(key => activitiesData.eventTasks.find(task => task.key === key)).filter(Boolean)) {
-      if (row.weekType !== 5 && !isSeaMerchantActivity(row)) renderActivityTask(box, row, task);
-    }
+    const inactiveTasks = (row.taskKeys || []).map(key => activitiesData.eventTasks.find(task => task.key === key)).filter(Boolean);
+    if (row.weekType !== 5 && !isSeaMerchantActivity(row)) renderActivityTasks(box, row, inactiveTasks);
     return;
   }
   if (!isSeaMerchantActivity(row)) {
@@ -330,10 +333,8 @@ function renderActivityDetail() {
     if (newbie) box.appendChild(el('p', null, '已登录 ' + newbie.loginDays + ' 天 · ' + (newbie.available.length ? '可领第 ' + newbie.available.join('、') + ' 天奖励' : '当前奖励已领完')));
   }
   const tasks = (row.taskKeys || []).map(key => activitiesData.eventTasks.find(task => task.key === key)).filter(Boolean);
-  for (const task of tasks) {
-    if (isSeaMerchantActivity(row)) continue;
-    if (row.weekType === 5 && task.key === 'weekOrderSubmit') continue;
-    renderActivityTask(box, row, task);
+  if (!isSeaMerchantActivity(row)) {
+    renderActivityTasks(box, row, tasks.filter(task => !(row.weekType === 5 && task.key === 'weekOrderSubmit')));
   }
   if (!tasks.length && row.weekType !== 5 && row.weekType !== 6 && !isHeroRaidActivity(row) && !isSeaMerchantActivity(row) && !isGuildShipActivity(row) && !row.automation) box.appendChild(el('p', 'dim', '当前活动暂未接入单次操作，可在游戏内参与。'));
   if (row.weekType === 5) renderActivityOrder();
@@ -472,6 +473,36 @@ function renderWeekChip(box, row) {
   }
 }
 
+function renderActivityTasks(box, row, tasks) {
+  const groups = row.taskKeys?.some(key => key.startsWith('doubleDan')) ? activitiesData?.doubleDanGroups : null;
+  if (!Array.isArray(groups) || !groups.length) {
+    for (const task of tasks) renderActivityTask(box, row, task);
+    return;
+  }
+  const byKey = new Map(tasks.map(task => [task.key, task]));
+  const used = new Set();
+  const account = activitiesAccount;
+  for (const group of groups) {
+    const groupTasks = (group.taskKeys ?? []).map(key => byKey.get(key)).filter(Boolean);
+    if (!groupTasks.length) continue;
+    const details = el('details', 'activity-task-group');
+    details.dataset.doubleDanGroup = group.key;
+    details.open = Boolean(expandedDoubleDanGroups.get(account)?.has(group.key));
+    details.addEventListener('toggle', () => {
+      let open = expandedDoubleDanGroups.get(account);
+      if (!open) { open = new Set(); expandedDoubleDanGroups.set(account, open); }
+      if (details.open) open.add(group.key); else open.delete(group.key);
+    });
+    details.appendChild(el('summary', 'activity-task-group-title', group.label));
+    for (const task of groupTasks) {
+      used.add(task.key);
+      renderActivityTask(details, row, task);
+    }
+    box.appendChild(details);
+  }
+  for (const task of tasks) if (!used.has(task.key)) renderActivityTask(box, row, task);
+}
+
 function renderActivityTask(box, row, task) {
   const account = activitiesAccount, key = account + ':' + row.id + ':' + task.key;
   const item = el('div', 'activity-task');
@@ -498,6 +529,12 @@ function renderActivityTask(box, row, task) {
     doubleDanWish: '领取圣诞星愿的每日免费礼包和看广告礼包，不抽奖。',
     doubleDanMakeWish: '使用圣诞礼券自动许愿。默认「不许愿」不参与；「全部使用」会一次用完全部礼券；选择排名目标时逐张许愿并复查排行榜，进入所选名次后停止，每天 23:00–24:00 结算期间不使用礼券。自选大奖自动选择当前赛季可领的第一个奖励。',
     doubleDanPlant: '有圣诞袜种子时自动种到空农田；是否自动收获仍由农田自动化的「自动收割」开关决定。',
+    doubleDanMakeFood: '只制作当日推荐菜品（todayFood[0]），不制作普通菜品。默认「不做菜」不参与；「每天只做推荐菜品」会按现有食材尽量制作；选择排名目标时逐份制作并复查美食日榜，进入所选名次后当天停止。',
+    doubleDanFeastPack: '领取破浪迎新超值礼包的每日免费礼包和看广告礼包，不买付费礼包。',
+    doubleDanFoodPass: '领取美食战令已达标的免费奖励；已购买通行证时一并领取对应奖励。',
+    doubleDanFoodScore: '领取美食积分已达标的累计奖励，不进行其他消费。',
+    doubleDanFeastDeal: '领取破浪迎新每日特惠的免费礼包，不买付费礼包。',
+    doubleDanFoodAid: '领取美食食材互助的援助；按「帮助对象」「帮助次数」用余量帮助盟友（保留当日推荐菜一份所需食材）；按「求助材料」「求助次数」向盟友求助，未指定材料时补今日推荐菜缺料。查看今日求助次数请展开本行设置。',
     riverScore: '领取走江踏浪已达标的累计积分奖励。',
     riverPass: '领取走江踏浪通行证已达标的免费奖励。',
     riverHelp: '领取当前渠道允许的走江踏浪免费助力奖励。',
@@ -519,6 +556,7 @@ function renderActivityTask(box, row, task) {
     || activityLifecycle(row) !== 'active' || activitiesData.catalogOnly;
   const spinInput = task.key === 'compassSpin' ? spinCountInput(account) : null;
   const wishTarget = task.key === 'doubleDanMakeWish' ? wishTargetSelect(account) : null;
+  const foodTarget = task.key === 'doubleDanMakeFood' ? foodTargetSelect(account) : null;
   button.onclick = async () => {
     if (button.disabled || account !== current || snapshot.paused || disconnected.has(account) || pendingActivities.has(key)) return;
     if (activityLifecycle(row) !== 'active' || activitiesData.catalogOnly) { refreshActivities(); return; }
@@ -532,7 +570,10 @@ function renderActivityTask(box, row, task) {
     } catch (error) { reportError(error, '单次执行活动'); }
     finally {
       pendingActivities.delete(key);
-      if (account === current) refreshActivities();
+      if (account === current) {
+        if (task.key === 'doubleDanFoodAid') void loadFoodAidOptions(account);
+        refreshActivities();
+      }
     }
   };
   if (spinInput) {
@@ -546,8 +587,13 @@ function renderActivityTask(box, row, task) {
     field.append(el('span', null, '许愿目标'), wishTarget);
     bar.append(field);
   }
+  if (foodTarget) {
+    const field = el('label', 'activity-auto');
+    field.append(el('span', null, '做菜目标'), foodTarget);
+    bar.append(field);
+  }
   bar.appendChild(button);
-  if (row.weekType !== 5 && task.key !== 'doubleDanMakeWish') {
+  if (row.weekType !== 5 && task.key !== 'doubleDanMakeWish' && task.key !== 'doubleDanMakeFood') {
     const auto = el('label', 'activity-auto');
     const toggle = component('ui-event-switch');
     toggle.dataset.autoTask = task.key;
@@ -564,6 +610,7 @@ function renderActivityTask(box, row, task) {
     bar.appendChild(auto);
   }
   item.appendChild(bar);
+  if (task.key === 'doubleDanFoodAid') item.appendChild(foodAidSettingsForm(account));
   box.appendChild(item);
 }
 
@@ -632,6 +679,209 @@ function wishTargetSelect(account) {
     }
   };
   return wrapper;
+}
+
+function foodTargetSelect(account) {
+  const wrapper = component('ui-select');
+  wrapper.classList.add('activity-wish-target');
+  const select = wrapper.querySelector('select');
+  for (const [value, text] of [['none', '不做菜'], ['daily', '每天只做推荐菜品'], ['1', '排名第一'], ['2', '排名前2'], ['3', '排名前3'],
+    ['10', '排名前10'], ['20', '排名前20'], ['50', '排名前50'], ['100', '排名前100']]) {
+    const option = el('option', null, text);
+    option.value = value;
+    select.appendChild(option);
+  }
+  let currentTarget = activitiesData.doubleDanFoodTarget ?? 'none';
+  select.value = currentTarget;
+  select.setAttribute('aria-label', '双旦美食做菜目标');
+  select.disabled = savingDoubleDanFoodTargets.has(account);
+  select.onchange = async () => {
+    if (activitiesAccount !== account || !activitiesData || savingDoubleDanFoodTargets.has(account)) return;
+    if (select.value === currentTarget) return;
+    savingDoubleDanFoodTargets.add(account);
+    select.disabled = true;
+    try {
+      const result = await call('/api/loop/double-dan-food-target?account=' + encodeURIComponent(account), {
+        method: 'POST', body: JSON.stringify({ doubleDanFoodTarget: select.value }),
+      });
+      if (activitiesAccount === account && activitiesData) {
+        currentTarget = result.doubleDanFoodTarget;
+        mutateConsoleValue('activities', 'activitiesData', value => { value.doubleDanFoodTarget = result.doubleDanFoodTarget; });
+      }
+    } catch (error) {
+      select.value = currentTarget;
+      reportError(error, '保存双旦美食做菜目标');
+    } finally {
+      savingDoubleDanFoodTargets.delete(account);
+      select.disabled = false;
+    }
+  };
+  return wrapper;
+}
+
+function foodAidSettingsView() {
+  const value = activitiesData?.doubleDanFoodAid ?? {};
+  return {
+    requestMaterial: typeof value.requestMaterial === 'string' ? value.requestMaterial : '',
+    requestCount: Number.isSafeInteger(value.requestCount) ? value.requestCount : 0,
+    helpMode: value.helpMode === 'selected' ? 'selected' : 'all',
+    helpCount: Number.isSafeInteger(value.helpCount) ? value.helpCount : 0,
+    helpMembers: Array.isArray(value.helpMembers) ? value.helpMembers : [],
+  };
+}
+
+function foodAidOptionsState(account) {
+  return foodAidOptionsByAccount.get(account) ?? { loading: false, error: '', data: null };
+}
+
+function ensureFoodAidOptions(account) {
+  if (!account || activitiesData?.catalogOnly || snapshot.connected !== true) return;
+  if (!foodAidOptionsByAccount.has(account)) void loadFoodAidOptions(account);
+}
+
+async function loadFoodAidOptions(account) {
+  if (foodAidOptionsByAccount.get(account)?.loading) return;
+  foodAidOptionsByAccount.set(account, { loading: true, error: '', data: foodAidOptionsByAccount.get(account)?.data ?? null });
+  try {
+    const data = await call('/api/activities/food-aid-options?account=' + encodeURIComponent(account));
+    if (activitiesAccount !== account) return;
+    foodAidOptionsByAccount.set(account, { loading: false, error: '', data });
+  } catch (error) {
+    if (activitiesAccount !== account) return;
+    foodAidOptionsByAccount.set(account, { loading: false, error: error.message, data: foodAidOptionsByAccount.get(account)?.data ?? null });
+  } finally {
+    if (activitiesAccount === account) renderActivityDetail();
+  }
+}
+
+async function saveDoubleDanFoodAid(account, next) {
+  if (activitiesAccount !== account || !activitiesData || savingDoubleDanFoodAid.has(account)) return;
+  const previous = foodAidSettingsView();
+  savingDoubleDanFoodAid.add(account);
+  mutateConsoleValue('activities', 'activitiesData', value => { value.doubleDanFoodAid = { ...next }; });
+  try {
+    const result = await call('/api/loop/double-dan-food-aid?account=' + encodeURIComponent(account), {
+      method: 'POST', body: JSON.stringify(next),
+    });
+    if (activitiesAccount === account && activitiesData) {
+      mutateConsoleValue('activities', 'activitiesData', value => { value.doubleDanFoodAid = { ...result.doubleDanFoodAid }; });
+    }
+  } catch (error) {
+    if (activitiesAccount === account && activitiesData) {
+      mutateConsoleValue('activities', 'activitiesData', value => { value.doubleDanFoodAid = previous; });
+    }
+    reportError(error, '保存双旦美食食材互助');
+    if (activitiesAccount === account) renderActivityDetail();
+  } finally {
+    savingDoubleDanFoodAid.delete(account);
+  }
+}
+
+function foodAidSettingsForm(account) {
+  ensureFoodAidOptions(account);
+  const optionsState = foodAidOptionsState(account);
+  const form = el('div', 'activity-aid-form');
+  const disabled = () => savingDoubleDanFoodAid.has(account) || activitiesData?.catalogOnly === true;
+  const save = changes => {
+    if (current !== account || disabled()) return;
+    void saveDoubleDanFoodAid(account, { ...foodAidSettingsView(), ...changes });
+  };
+  const numberField = (label, value, min, max, key, help) => {
+    const wrap = el('label', 'activity-aid-field');
+    const labelText = el('span', null, label);
+    labelText.title = help;
+    wrap.appendChild(labelText);
+    const input = component('ui-number');
+    input.min = min;
+    input.max = max;
+    input.step = 1;
+    input.required = true;
+    input.value = value;
+    input.disabled = disabled();
+    input.setAttribute('aria-label', label);
+    input.title = help;
+    input.onchange = () => {
+      if (current !== account || disabled()) return;
+      const next = input.valueAsNumber;
+      if (!Number.isInteger(next) || next < min || next > max) {
+        input.value = foodAidSettingsView()[key];
+        reportError(new Error(label + '必须是 ' + min + ' 到 ' + max + ' 的整数'), '双旦美食食材互助');
+        return;
+      }
+      if (next !== foodAidSettingsView()[key]) save({ [key]: next });
+    };
+    wrap.appendChild(input);
+    form.appendChild(wrap);
+  };
+  const selectField = (label, choices, value, key, rerender = false) => {
+    const wrap = el('label', 'activity-aid-field');
+    wrap.appendChild(el('span', null, label));
+    const selectWrap = component('ui-select');
+    const select = selectWrap.querySelector('select');
+    for (const [optionValue, text] of choices) {
+      const option = el('option', null, text);
+      option.value = optionValue;
+      select.appendChild(option);
+    }
+    select.value = value;
+    select.disabled = disabled();
+    select.setAttribute('aria-label', label);
+    select.onchange = () => {
+      if (current !== account || disabled()) return;
+      const nextValue = select.value;
+      if (nextValue === foodAidSettingsView()[key]) return;
+      void saveDoubleDanFoodAid(account, { ...foodAidSettingsView(), [key]: nextValue }).then(() => {
+        if (activitiesAccount === account && rerender) renderActivityDetail();
+      });
+    };
+    wrap.appendChild(selectWrap);
+    form.appendChild(wrap);
+  };
+  const settings = foodAidSettingsView();
+  const materials = (activitiesData?.doubleDanFoodMaterials ?? []).map(item => [item.value, item.label]);
+  selectField('求助材料', [['', '未指定（按今日推荐菜缺料）'], ...materials], settings.requestMaterial, 'requestMaterial');
+  numberField('求助次数', settings.requestCount, 0, 10, 'requestCount', '今日未领取求助目标，0 表示不发起求助');
+  selectField('帮助对象', [['all', '全部盟友'], ['selected', '仅指定盟友']], settings.helpMode, 'helpMode', true);
+  numberField('帮助次数', settings.helpCount, 0, 99, 'helpCount', '今日最多帮助次数，0 表示不帮助他人');
+  if (settings.helpMode === 'selected') {
+    const memberField = el('div', 'activity-aid-field activity-aid-members');
+    memberField.appendChild(el('span', null, '指定盟友'));
+    if (optionsState.data) {
+      const memberOptions = (optionsState.data.members ?? []).map(member => [member.id, (member.name || member.id) + ' · ' + member.id]);
+      const multi = configMultiselect({
+        key: 'doubleDanFoodHelpMembers', label: '指定盟友', options: memberOptions,
+        empty: '未选择，指定盟友模式下不会帮助他人',
+      }, 'double-dan-food-help-members-' + account, {
+        catalog: {},
+        read: () => foodAidSettingsView().helpMembers,
+        disabled: disabled(),
+        write: next => save({ helpMembers: next }),
+      });
+      memberField.appendChild(multi);
+    } else {
+      memberField.appendChild(el('p', 'dim', optionsState.loading ? '正在读取盟友…'
+        : optionsState.error ? '盟友读取失败：' + optionsState.error : '尚未读取盟友'));
+    }
+    form.appendChild(memberField);
+  }
+  const status = el('p', 'dim activity-aid-status');
+  if (optionsState.data) {
+    const askUsed = Number.isSafeInteger(optionsState.data.askUsed) ? optionsState.data.askUsed : '待核对';
+    const askLimit = Number.isSafeInteger(optionsState.data.askLimit) ? optionsState.data.askLimit : '待核对';
+    const helpUsed = Number.isSafeInteger(optionsState.data.helpUsed) ? optionsState.data.helpUsed : 0;
+    status.textContent = '今日求助次数 ' + askUsed + ' / ' + askLimit + ' · 今日已帮助 ' + helpUsed + ' 次';
+  } else if (optionsState.loading) status.textContent = '正在读取今日求助次数与盟友…';
+  else if (optionsState.error) status.textContent = '今日求助次数与盟友读取失败：' + optionsState.error;
+  else status.textContent = activitiesData?.catalogOnly || snapshot.connected !== true
+    ? '连接后读取今日求助次数与盟友' : '尚未读取今日求助次数与盟友';
+  form.appendChild(status);
+  const actions = el('div', 'activity-aid-actions');
+  const refresh = smallButton(optionsState.loading ? '读取中…' : '刷新盟友与今日次数');
+  refresh.disabled = optionsState.loading || disabled() || activitiesData?.catalogOnly === true || snapshot.connected !== true;
+  refresh.onclick = () => { if (current === account) void loadFoodAidOptions(account); };
+  actions.appendChild(refresh);
+  form.appendChild(actions);
+  return form;
 }
 
 function syncActivityTask(key, enabled, account) {

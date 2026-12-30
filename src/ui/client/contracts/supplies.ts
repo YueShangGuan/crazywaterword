@@ -1,5 +1,20 @@
-import { type ItemAttr, parseAttrNotes } from "./items";
+import { parseAttrNotes } from "./items";
 import { isRecord } from "./login-settings";
+
+export type SupplyAttr = {
+  name: string;
+  type: string;
+  value: number;
+  display: string;
+  rating: number;
+  letter: string;
+};
+
+export type SupplyAttrCatalogEntry = {
+  name: string;
+  type: string;
+  note: string;
+};
 
 export type SupplyRow = {
   uid: string;
@@ -17,8 +32,8 @@ export type SupplyRow = {
   qualityIndex: number;
   star: number;
   level: number;
-  baseAttrs: ItemAttr[];
-  attrs: ItemAttr[];
+  baseAttrs: SupplyAttr[];
+  attrs: SupplyAttr[];
   rating: number;
   ratingLetter: string;
   locked: boolean;
@@ -30,12 +45,22 @@ export type SupplyRow = {
 export type SupplyHero = {
   heroId: string;
   name: string;
+  avatar: string;
   star: number;
   occupied: number;
   board: (string | null)[];
 };
 
-export function parseSupplyAttrs(value: unknown): ItemAttr[] {
+export type SupplyView = {
+  rows: SupplyRow[];
+  heroes: SupplyHero[];
+  hint: string;
+  attrNotes: Record<string, string>;
+  attrCatalog: SupplyAttrCatalogEntry[];
+  fingerprint: string;
+};
+
+export function parseSupplyAttrs(value: unknown): SupplyAttr[] {
   if (!Array.isArray(value)) throw Error("补给属性列表格式无效");
   return value.map((item) => {
     if (
@@ -46,6 +71,11 @@ export function parseSupplyAttrs(value: unknown): ItemAttr[] {
       throw Error("补给属性格式无效");
     return {
       name: item.name,
+      type: typeof item.type === "string" ? item.type : "",
+      value:
+        typeof item.value === "number" && Number.isFinite(item.value)
+          ? item.value
+          : 0,
       display: item.display,
       rating: numberValue(item.rating),
       letter: text(item.letter),
@@ -147,13 +177,31 @@ function parseHero(value: unknown): SupplyHero {
   return {
     heroId: value.heroId,
     name: value.name,
+    avatar: text(value.avatar),
     star: numberValue(value.star),
     occupied,
     board,
   };
 }
 
-export function parseSupplies(data: unknown) {
+function parseAttrCatalog(value: unknown): SupplyAttrCatalogEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.name !== "string" ||
+      typeof item.type !== "string"
+    )
+      throw Error("补给属性目录格式无效");
+    return {
+      name: item.name,
+      type: item.type,
+      note: typeof item.note === "string" ? item.note : "",
+    };
+  });
+}
+
+export function parseSupplies(data: unknown): SupplyView {
   if (
     !isRecord(data) ||
     !Array.isArray(data.rows) ||
@@ -181,5 +229,238 @@ export function parseSupplies(data: unknown) {
     heroes,
     hint: text(data.hint),
     attrNotes: parseAttrNotes(data.attrNotes),
+    attrCatalog: parseAttrCatalog(data.attrCatalog),
+    fingerprint: text(data.fingerprint),
+  };
+}
+
+export type SupplyBatchRule = {
+  name: string;
+  ratio: number;
+};
+
+export type SupplyBatchHeroRule = {
+  heroId: string;
+  attributes: SupplyBatchRule[];
+};
+
+export type SupplyBatchRules = {
+  scope: "inventory" | "all";
+  heroes: SupplyBatchHeroRule[];
+};
+
+export type SupplyBatchPlacement = {
+  uid: string;
+  pos: number;
+  attr: string;
+  name: string;
+  gridNum: number;
+  overflow: boolean;
+};
+
+export type SupplyBatchHeroPlan = {
+  heroId: string;
+  name: string;
+  placements: SupplyBatchPlacement[];
+  empty: number[];
+  filled: number;
+  emptyCells: number;
+  attributes: {
+    name: string;
+    ratio: number;
+    cap: number;
+    cells: number;
+    over: number;
+  }[];
+};
+
+export type SupplyBatchIssue = {
+  code: string;
+  heroId?: string;
+  attribute?: string;
+  cells?: number;
+};
+
+export type SupplyBatchPlan = {
+  heroes: SupplyBatchHeroPlan[];
+  filled: number;
+  cells: number;
+  emptyCells: number;
+  complete: boolean;
+  budgetExhausted: boolean;
+  scope: "inventory" | "all";
+  selected: SupplyBatchHeroRule[];
+  issues: SupplyBatchIssue[];
+};
+
+export type SupplyBatchPreview = {
+  snapshot: SupplyView;
+  plan: SupplyBatchPlan;
+};
+
+export type SupplyBatchExecutionStep = {
+  index: number;
+  kind: "on" | "off";
+  uid: string;
+  heroId: string;
+  pos?: number;
+  ok: boolean;
+  confirmed?: boolean;
+  error?: string;
+};
+
+export type SupplyBatchExecution = {
+  ok: boolean;
+  stopped: string;
+  message: string;
+  completed: number;
+  total: number;
+  steps: SupplyBatchExecutionStep[];
+  view?: SupplyView;
+};
+
+export function parseSupplyBatchPreview(data: unknown): SupplyBatchPreview {
+  if (!isRecord(data)) throw Error("一键补给方案格式无效");
+  const snapshot = parseSupplies(data.snapshot);
+  if (!isRecord(data.plan) || !Array.isArray(data.plan.heroes))
+    throw Error("一键补给方案格式无效");
+  return { snapshot, plan: parseBatchPlan(data.plan) };
+}
+
+function parseBatchPlan(value: Record<string, unknown>): SupplyBatchPlan {
+  const heroes = (value.heroes as unknown[]).map((item) => {
+    if (!isRecord(item) || typeof item.heroId !== "string")
+      throw Error("一键补给方案英雄格式无效");
+    if (!Array.isArray(item.placements) || !Array.isArray(item.empty))
+      throw Error("一键补给方案摆放格式无效");
+    return {
+      heroId: item.heroId,
+      name: text(item.name),
+      placements: item.placements.map((entry) => {
+        if (
+          !isRecord(entry) ||
+          typeof entry.uid !== "string" ||
+          typeof entry.pos !== "number" ||
+          !Number.isInteger(entry.pos)
+        )
+          throw Error("一键补给方案摆放格式无效");
+        return {
+          uid: entry.uid,
+          pos: entry.pos,
+          attr: text(entry.attr),
+          name: text(entry.name),
+          gridNum: numberValue(entry.gridNum),
+          overflow: entry.overflow === true,
+        };
+      }),
+      empty: item.empty.filter(
+        (index): index is number =>
+          typeof index === "number" && Number.isInteger(index),
+      ),
+      filled: numberValue(item.filled),
+      emptyCells: numberValue(item.emptyCells),
+      attributes: Array.isArray(item.attributes)
+        ? item.attributes.map((attr) => {
+            if (!isRecord(attr) || typeof attr.name !== "string")
+              throw Error("一键补给方案属性格式无效");
+            return {
+              name: attr.name,
+              ratio: numberValue(attr.ratio),
+              cap: numberValue(attr.cap),
+              cells: numberValue(attr.cells),
+              over: numberValue(attr.over),
+            };
+          })
+        : [],
+    };
+  });
+  return {
+    heroes,
+    filled: numberValue(value.filled),
+    cells: numberValue(value.cells),
+    emptyCells: numberValue(value.emptyCells),
+    complete: value.complete === true,
+    budgetExhausted: value.budgetExhausted === true,
+    scope: value.scope === "all" ? "all" : "inventory",
+    selected: Array.isArray(value.selected)
+      ? value.selected.flatMap((entry) =>
+          isRecord(entry) && typeof entry.heroId === "string"
+            ? [
+                {
+                  heroId: entry.heroId,
+                  attributes: Array.isArray(entry.attributes)
+                    ? entry.attributes.flatMap((attr) =>
+                        isRecord(attr) && typeof attr.name === "string"
+                          ? [
+                              {
+                                name: attr.name,
+                                ratio: numberValue(attr.ratio),
+                              },
+                            ]
+                          : [],
+                      )
+                    : [],
+                },
+              ]
+            : [],
+        )
+      : [],
+    issues: Array.isArray(value.issues)
+      ? value.issues.flatMap((issue) =>
+          isRecord(issue) && typeof issue.code === "string"
+            ? [
+                {
+                  code: issue.code,
+                  ...(typeof issue.heroId === "string"
+                    ? { heroId: issue.heroId }
+                    : {}),
+                  ...(typeof issue.attribute === "string"
+                    ? { attribute: issue.attribute }
+                    : {}),
+                  ...(typeof issue.cells === "number"
+                    ? { cells: issue.cells }
+                    : {}),
+                },
+              ]
+            : [],
+        )
+      : [],
+  };
+}
+
+export function parseSupplyBatchExecution(data: unknown): SupplyBatchExecution {
+  if (!isRecord(data) || typeof data.message !== "string")
+    throw Error("一键补给执行结果格式无效");
+  const steps: SupplyBatchExecutionStep[] = Array.isArray(data.steps)
+    ? data.steps.map((step) => {
+        if (
+          !isRecord(step) ||
+          typeof step.uid !== "string" ||
+          typeof step.heroId !== "string" ||
+          (step.kind !== "on" && step.kind !== "off")
+        )
+          throw Error("一键补给执行步骤格式无效");
+        return {
+          index: numberValue(step.index),
+          kind: step.kind,
+          uid: step.uid,
+          heroId: step.heroId,
+          ...(typeof step.pos === "number" ? { pos: step.pos } : {}),
+          ok: step.ok === true,
+          ...(typeof step.confirmed === "boolean"
+            ? { confirmed: step.confirmed }
+            : {}),
+          ...(typeof step.error === "string" ? { error: step.error } : {}),
+        };
+      })
+    : [];
+  return {
+    ok: data.ok === true,
+    stopped: text(data.stopped),
+    message: data.message,
+    completed: numberValue(data.completed),
+    total: numberValue(data.total),
+    steps,
+    ...(isRecord(data.view) ? { view: parseSupplies(data.view) } : {}),
   };
 }

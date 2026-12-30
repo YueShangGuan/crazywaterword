@@ -11,7 +11,7 @@ import { treasureRewardOptions } from './treasure-reward-filter.mjs';
 import { dailyWindowPattern } from './daily-time-windows.mjs';
 import { hasResidentMaterialRules } from './resident-materials.mjs';
 import { activityAutomationDefaults, activityAutomationFields } from './activity-automation.mjs';
-import { doubleDanTaskKeys, doubleDanWishTargets } from './double-dan-tasks.mjs';
+import { doubleDanFoodTargets, doubleDanTaskKeys, doubleDanWishTargets } from './double-dan-tasks.mjs';
 import { APPOINTMENT_PRIORITIES, DEFAULT_APPOINTMENT_PRIORITIES, normalizeAppointmentPriorities } from './appointment-priorities.mjs';
 import { validateLineupSettings, validateFleetLineupBindings } from './saved-lineups.mjs';
 import { fleetSpeedDefaults, fleetSpeedEnabled, FLEET_SPEED_NUMBERS, validateFleetSpeeds } from './fleet-speed-settings.mjs';
@@ -60,7 +60,9 @@ export const DEFAULT_SETTINGS = {
   schedule: savedSchedule(taskSettings()),
   afk: { claimIntervalHours: 0 },
   discountShop: { rules: [], fallbackCheapest: false },
-  eventActions: { compassThreshold: 10, compassDrawCount: 10, doubleDanWishTarget: 'none' },
+  eventActions: { compassThreshold: 10, compassDrawCount: 10, doubleDanWishTarget: 'none', doubleDanFoodTarget: 'none',
+    doubleDanFoodRequestMaterial: '', doubleDanFoodRequestCount: 10, doubleDanFoodHelpMode: 'all',
+    doubleDanFoodHelpCount: 20, doubleDanFoodHelpMembers: [] },
   activityAutomation: activityAutomationDefaults,
   weeklyActivity: WEEKLY_ACTIVITY_DEFAULTS,
   weekOrder: { enabled: false, allowDiamonds: false },
@@ -142,6 +144,12 @@ const constraints = {
   'login.quietStart': { kind: 'time' }, 'login.quietEnd': { kind: 'time' },
   'eventActions.compassThreshold':int(999999,1), 'eventActions.compassDrawCount':int(50,1),
   'eventActions.doubleDanWishTarget': { kind: 'choice', values: doubleDanWishTargets },
+  'eventActions.doubleDanFoodTarget': { kind: 'choice', values: doubleDanFoodTargets },
+  'eventActions.doubleDanFoodRequestMaterial': { kind: 'text', max: 120 },
+  'eventActions.doubleDanFoodRequestCount': int(10, 0),
+  'eventActions.doubleDanFoodHelpMode': { kind: 'choice', values: ['all', 'selected'] },
+  'eventActions.doubleDanFoodHelpCount': int(99, 0),
+  'eventActions.doubleDanFoodHelpMembers': { kind: 'list', max: 100 },
   'merchant.quoteMaxAgeSeconds': int(86400, 1), 'merchant.estimateDiscountPercent': int(100),
   'merchant.minPurchaseReturnPercent': int(100),
   'merchant.refreshWaitSeconds': int(3600), 'merchant.liquidationMinutes': int(1440), 'merchant.maxLossPercent': int(100),
@@ -512,6 +520,28 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
     input = { ...input, eventActions: { ...input.eventActions,
       doubleDanWishTarget: DEFAULT_SETTINGS.eventActions.doubleDanWishTarget } };
   }
+  // 美食盛宴做菜目标同样是后加选项；旧存档缺少时默认不做菜，显式选择保持原样。
+  if (plain(input?.eventActions) && !Object.hasOwn(input.eventActions, 'doubleDanFoodTarget')) {
+    input = { ...input, eventActions: { ...input.eventActions,
+      doubleDanFoodTarget: DEFAULT_SETTINGS.eventActions.doubleDanFoodTarget } };
+  }
+  // 美食食材互助配置是后加项；旧存档缺少时补默认值，旧的多选求助材料迁移为单选第一项。
+  if (plain(input?.eventActions)) {
+    const previousMaterials = input.eventActions.doubleDanFoodRequestMaterials;
+    const missing = ['doubleDanFoodRequestMaterial', 'doubleDanFoodRequestCount', 'doubleDanFoodHelpMode',
+      'doubleDanFoodHelpCount', 'doubleDanFoodHelpMembers'].filter(field => !Object.hasOwn(input.eventActions, field));
+    if (missing.length || Object.hasOwn(input.eventActions, 'doubleDanFoodRequestMaterials')) {
+      const next = { ...input.eventActions };
+      for (const field of missing) {
+        next[field] = Array.isArray(DEFAULT_SETTINGS.eventActions[field])
+          ? [...DEFAULT_SETTINGS.eventActions[field]] : DEFAULT_SETTINGS.eventActions[field];
+      }
+      if (missing.includes('doubleDanFoodRequestMaterial') && Array.isArray(previousMaterials)
+        && typeof previousMaterials[0] === 'string') next.doubleDanFoodRequestMaterial = previousMaterials[0];
+      delete next.doubleDanFoodRequestMaterials;
+      input = { ...input, eventActions: next };
+    }
+  }
   // 万吨/硅矿的节奏随机化是后加的可选项；旧存档缺少时补 0（维持原调度）。
   for (const [group, fields] of [['treasure', ['checkJitterPercent', 'actionDelaySeconds']],
     ['silicon', ['checkJitterPercent', 'actionDelaySeconds']]]) {
@@ -551,6 +581,9 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
         else output[group][key] = value;
       } else if (rule?.kind === 'choice') {
         if (!rule.values.includes(value)) errors[name] = '请选择有效选项';
+        else output[group][key] = value;
+      } else if (rule?.kind === 'text') {
+        if (typeof value !== 'string' || value.length > (rule.max ?? 300) || /[\r\n\u0000-\u001f]/.test(value)) errors[name] = '请输入有效文本';
         else output[group][key] = value;
       } else if (rule?.kind === 'resourceAmounts') {
         if (!plain(value)) { errors[name] = '请输入三种资源的数量'; continue; }
@@ -663,6 +696,7 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   for (const field of ['followNames', 'avoidNames', 'chaseNames']) if (output.treasure[field].some(value => value !== value.trim() || value.length > 40 || /[\r\n\u0000-\u001f]/.test(value))) errors['treasure.' + field] = '请输入不重复的完整昵称，每项不超过40字符，不含首尾空格或换行';
   for (const field of ['followPlayerIds', 'avoidPlayerIds', 'chasePlayerIds']) if (!output.treasure[field].every(validPlayerIdText)) errors['treasure.' + field] = '角色ID必须为完整的正整数文本，不能使用科学计数法';
   if (!output.alliance.memberIds.every(validPlayerIdText)) errors['alliance.memberIds'] = '请填写完整的正整数角色 ID';
+  if (!output.eventActions.doubleDanFoodHelpMembers.every(validPlayerIdText)) errors['eventActions.doubleDanFoodHelpMembers'] = '请选择有效的盟友角色 ID';
   if (!output.pet.levelUids.every(validPlayerIdText)) errors['pet.levelUids'] = '请选择编号有效的海兽';
   if (output.treasure.fleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['treasure.fleetIds'] = '请选择有效的远征舰队';
   if (output.treasure.recallFleetIds.some(value => !/^[1-9]\d*远征船$/.test(value))) errors['treasure.recallFleetIds'] = '请选择有效的召回/派遣舰队';
@@ -717,6 +751,8 @@ function validateCurrentSettings(input, { partial = false, catalog = null } = {}
   output.schedule = savedSchedule(nativeTaskValues(output, output.schedule));
   // 圣诞星愿自动许愿不设独立开关，由许愿策略直接控制是否参与挂机。
   output.schedule.doubleDanMakeWish = output.eventActions.doubleDanWishTarget !== 'none';
+  // 美食盛宴自动做菜同样由做菜目标控制是否参与挂机。
+  output.schedule.doubleDanMakeFood = output.eventActions.doubleDanFoodTarget !== 'none';
   return output;
 }
 

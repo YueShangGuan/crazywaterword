@@ -848,6 +848,20 @@ button.factory-empty:disabled { cursor:wait; opacity:.6 }
 }
 .activity-task { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:24px; align-items:center; padding:16px 0; border-top:1px solid var(--border) }
 .activity-task:first-child { border-top:0; padding-top:0 }
+.activity-task-group { border-top:1px solid var(--border); padding:12px 0 }
+.activity-task-group:first-child { border-top:0; padding-top:0 }
+.activity-task-group-title { cursor:pointer; padding:4px 0; font-weight:600 }
+.activity-task-group[open] > .activity-task-group-title { margin-bottom:8px }
+.activity-task-group > .activity-task { padding:12px 0 }
+.activity-task-group > .activity-task:first-of-type { border-top:0; padding-top:0 }
+.activity-aid-form { grid-column:1 / -1; display:grid; grid-template-columns:repeat(auto-fit,minmax(11rem,1fr)); gap:10px 14px; min-width:0; margin-top:12px; padding-top:12px; border-top:1px solid var(--border) }
+.activity-aid-field { display:grid; gap:4px; min-width:0; font-size:12px; color:var(--muted-foreground) }
+.activity-aid-field>input,.activity-aid-field select { width:100%; min-width:0 }
+.activity-aid-members { grid-column:1 / -1 }
+.activity-aid-members .config-multi { width:100%; white-space:normal }
+.activity-aid-status { grid-column:1 / -1; margin:0; color:var(--muted-foreground); font-size:12px }
+.activity-aid-actions { grid-column:1 / -1 }
+.activity-aid-actions>button { min-width:0 }
 .week-chip-panel {
   --chip-paper:#fff; --chip-fill:#f4f5f7; --chip-ink:#1d1d1f;
   --chip-secondary:#595e68; --chip-line:#dce0e6; --chip-blue:#0067cd;

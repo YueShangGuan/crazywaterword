@@ -30,6 +30,8 @@ const cases = [
   ['selftest-inventory-filter.mjs'],
   ['selftest-attr-notes.mjs'],
   ['selftest-supplies.mjs'],
+  ['selftest-supply-batch.mjs'],
+  ['selftest-supply-batch-http.mjs'],
   ['selftest-chat.mjs'],
   ['selftest-shops.mjs'],
   ['selftest-shops-http.mjs'],

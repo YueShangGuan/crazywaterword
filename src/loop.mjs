@@ -1317,6 +1317,9 @@ export async function runLoop(client, protocol, {
           doubleDanSign:doubleDanActivity, doubleDanActive:doubleDanActivity, doubleDanDeal:doubleDanActivity, doubleDanKoi:doubleDanActivity,
           doubleDanParty:doubleDanActivity, doubleDanPartyPass:doubleDanActivity, doubleDanWish:doubleDanActivity,
           doubleDanMakeWish:doubleDanActivity, doubleDanPlant:doubleDanActivity,
+          doubleDanFeastPack:doubleDanActivity, doubleDanFeastDeal:doubleDanActivity,
+          doubleDanFoodAid:doubleDanActivity,
+          doubleDanMakeFood:doubleDanActivity, doubleDanFoodPass:doubleDanActivity, doubleDanFoodScore:doubleDanActivity,
           merchantTrade:merchantActivity, merchantRewards:merchantActivity, beautyVotes:beautyActivity, beautyGift:beautyActivity };
         for (const [key,service] of Object.entries(activityServices)) {
           yield;
