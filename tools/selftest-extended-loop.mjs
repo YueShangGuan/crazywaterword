@@ -278,12 +278,12 @@ try {
     assert.deepEqual(f.sleeps, [600000]); assert.equal(wall - base, 600000);
     assert.equal(dispatches(f).length, 1); assert(f.scheduled() >= 2); f.clean();
   });
-  await test('有效追击配置使用两分钟独立检查周期', async () => {
+  await test('有效追击配置的空检查按原因延后，不按两分钟基础间隔空转', async () => {
     const f = integration({ rounds: 2 }); fillHighMine(f); stopAfterDispatch(f);
     Object.assign(f.settings.silicon.fleets[0], { pursuit: true, emptyOnly: false });
     f.sleepHook(ms => { wall += ms; f.state.positions[5000] = []; });
     await f.run();
-    assert.deepEqual(f.sleeps, [120000]); assert.equal(dispatches(f).length, 1); f.clean();
+    assert.deepEqual(f.sleeps, [600000]); assert.equal(dispatches(f).length, 1); f.clean();
   });
   await test('保存新配置提前唤醒休眠中的关闭模块，不等下一主轮', async () => {
     const f = integration({ rounds: 2 }); f.settings.silicon.enabled = false; stopAfterDispatch(f);

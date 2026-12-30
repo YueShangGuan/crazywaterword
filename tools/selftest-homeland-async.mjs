@@ -180,7 +180,7 @@ try {
       assert.equal(submitted, 2);
       assert(completedAt - base < 10000, '有活可做时无需等待 300 秒或完整主轮');
       assert.deepEqual(events.slice(0, 2), ['DualCombineProduceRequest', '其他排队操作']);
-      assert(batches.every(size => size <= 4), JSON.stringify(batches));
+      assert(batches.every(size => size <= 12), JSON.stringify(batches));
       assert(waits.some(ms => ms <= 1000));
       assert.equal(f.state.stamina, 44);
       assert.equal(f.ledger.snapshot().uncertain, 0);
@@ -189,7 +189,7 @@ try {
   await test('快速接续期间暂停、断线或关闭细项，不会继续发送；配置变化可提前唤醒', async () => {
     for (const mode of ['pause', 'disconnect', 'disable']) {
       const f = setup(), controller = new AbortController(), originalNow = Date.now;
-      let now = Math.floor(originalNow() / 1000) * 1000, changed = false;
+      let now = Math.floor(originalNow() / 1000) * 1000, changed = false, writesAtChange = null;
       try {
         Date.now = () => now;
         await runLoop(f.client, h.protocol, { config: h.config, player: f.player, rounds: 2, everyMs: 60000,
@@ -198,12 +198,13 @@ try {
             now += ms;
             if (changed) return;
             changed = true;
+            writesAtChange = f.state.writes.length;
             if (mode === 'pause') controller.abort();
             if (mode === 'disconnect') { f.client.connected = false; f.client.emit('close'); }
             if (mode === 'disable') { f.settings.homeland.submitOrders = false; f.client.emit('automationSettingsChanged'); }
           } });
         assert(changed);
-        assert.equal(f.state.writes.length, 4, mode);
+        assert.equal(f.state.writes.length, writesAtChange, mode);
       } finally { Date.now = originalNow; }
     }
     const f = setup(); f.state.stamina = 0;

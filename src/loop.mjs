@@ -24,6 +24,7 @@ import { runAllianceRadar } from './alliance-radar.mjs';
 import { claimVipDaily, claimLimitedFree, claimWeekHeroStar, claimLinkageFree, recruitWithSkipAds } from './extra-free-rewards.mjs';
 import { collectAntiqueFloaters } from './antique-floaters.mjs';
 import { summarizeTrialChecks, stepObservation, worldObservationKeys } from './runtime-progress.mjs';
+import { skipRetryDelayMs } from './skip-backoff.mjs';
 // 自动循环：每轮依次跑 任务领取 → 日常（含任务奖励与活跃度宝箱） → 海面（收成品/竣工/建造/交单/排产/升级）。
 //
 // 循环是显式开的：必须同时给 --loop 与 --yes，且每轮都是「先只读探测，再算计划，再执行」，
@@ -167,6 +168,7 @@ export async function runLoop(client, protocol, {
   let lastTreasureNotes = '';
   let siliconAt = 0, siliconPreference = null, extendedAt = 0, extendedPreference = null;
   let resourceFieldsAt = 0, resourceFieldsPreference = null;
+  let radarRetryDelayMs = 0;
   const resourceFieldsNext = () => {
     const preference = getSettings()?.resourceFields;
     if (!preference?.enabled) return Infinity;
@@ -309,7 +311,7 @@ export async function runLoop(client, protocol, {
       const radar = getSettings()?.radar;
       return radar?.runEnabled !== false && (radar?.enabled || radar?.repairIdle);
     },
-    intervalMs: () => (getSettings()?.radar?.checkEverySeconds ?? 30) * 1000,
+    intervalMs: () => radarRetryDelayMs || (getSettings()?.radar?.checkEverySeconds ?? 30) * 1000,
   });
   let treasureFleetVersion = 0;
   scheduler.listen(client, 'message', ({ name, body }) => {
@@ -326,8 +328,10 @@ export async function runLoop(client, protocol, {
         .some(member => member && !member.isNpc && (p.chasePlayerIds?.length || p.chaseNames.includes(member.name))))) treasureScan.invalidate();
     }
     if (name === 'SCWarDeclaration' || name === 'SCCityWarTime') { recallStarts.cityWar = null; cityWarScan.invalidate(); }
+    if (name === 'SCRadarUpdate' || name === 'SCRadarEventState') radarScan.invalidate();
     if (name === 'SCCityWarTime' || name === 'SCDailyTaskReset') {
       rewards?.clearTask('worldOnlineRewards');
+      if (name === 'SCDailyTaskReset') { extendedAt = 0; siliconAt = 0; resourceFieldsAt = 0; radarRetryDelayMs = 0; }
       if (isEnabled?.('worldOnlineRewards')) scheduler.wake();
     }
     const now = serverNowSeconds();
@@ -381,7 +385,7 @@ export async function runLoop(client, protocol, {
     rewards.syncPreference('weeklyActivity', settings.weeklyActivity);
     rewards.syncPreference('weekSupplyFree', [settings.activityAutomation?.weekLottery, settings.activityAutomation?.weekChip, settings.activityAutomation?.weekUnique]);
   }
-  const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; siliconVersion++;
+  const settingsWake = () => { fleetSpeedAt = 0; siliconAt = 0; resourceFieldsAt = 0; extendedAt = 0; radarRetryDelayMs = 0; siliconVersion++;
     meritCheckAt = 0; expeditionAt = 0; expeditionPreference = null;
     const settings = getSettings();
     syncDailyPreferences(settings);
@@ -737,9 +741,11 @@ export async function runLoop(client, protocol, {
       const workSeconds = Math.max(merchantRoundSeconds,
         mainRoundFinished ? 0 : Math.ceil((Date.now() - roundStartedMs) / 1000));
       let reported = false;
+      const entries = [];
       const report = entry => {
         reported = true;
         const result = { ...entry, taskKey: 'merchantTrade' };
+        entries.push(result);
         summary.tasks.results.push(result);
         if (!entry.skipped) summary.tasks.planned++;
         logReward(result, '活动');
@@ -761,6 +767,13 @@ export async function runLoop(client, protocol, {
         const priorityAt = merchantMonitor.priorityAt || Infinity, now = serverNowSeconds();
         merchantRunAfter = Math.min(merchantRunAfter, priorityAt * 1000 - (client.serverClockOffsetMs || 0));
         if (merchantMonitor.nextCheckAt <= now && priorityAt > now) merchantMonitor.defer(Math.min(now + 10, priorityAt));
+        // 活动未开放时不再按十秒节奏空转，等下一次开放推送或最长五分钟后的复查。
+        if (entries.length && entries.every(entry => entry.skipped && !entry.pending && entry.status !== 'pending')
+          && entries.every(entry => /尚未开放|未开放/.test(entry.reason ?? ''))) {
+          const delayMs = skipRetryDelayMs(entries, 10_000, { maxMs: 5 * 60_000 });
+          const target = serverNowSeconds() + Math.ceil(delayMs / 1000);
+          if (target > merchantMonitor.nextCheckAt) merchantMonitor.defer(target);
+        }
         rewards?.expect('merchantTrade', merchantMonitor.nextCheckAt);
       }
     }
@@ -822,11 +835,16 @@ export async function runLoop(client, protocol, {
       if (stop.aborted || resourceFieldsNext() > Date.now()) return;
       const preference = getSettings()?.resourceFields;
       resourceFieldsPreference = preference;
+      const entries = [];
       try { await runResourceFields(client, protocol, config, player, { getSettings, ledger: usageLedger,
         enabled: () => !stop.aborted && runtimeActive() && client.connected !== false && getSettings()?.resourceFields?.enabled,
-        report: entry => serviceReport('world', '资源田')({ ...entry, taskKey: 'resourceFields.enabled' }) }); }
-      catch (error) { phaseFailure('world', '资源田检查', error, 'resourceFields.enabled'); }
-      finally { resourceFieldsAt = preference === getSettings()?.resourceFields ? Date.now() + preference.checkEverySeconds * 1000 : 0; }
+        report: entry => { entries.push(entry); serviceReport('world', '资源田')({ ...entry, taskKey: 'resourceFields.enabled' }); } }); }
+      catch (error) { phaseFailure('world', '资源田检查', error, 'resourceFields.enabled'); entries.length = 0; }
+      finally {
+        const baseMs = (preference?.checkEverySeconds ?? 60) * 1000;
+        resourceFieldsAt = preference === getSettings()?.resourceFields
+          ? Date.now() + (entries.length ? skipRetryDelayMs(entries, baseMs) : baseMs) : 0;
+      }
     }
     async function checkSilicon() {
       if (stop.aborted || siliconNext() > Date.now()) return;
@@ -836,17 +854,22 @@ export async function runLoop(client, protocol, {
         if (task === (getSettings()?.treasure?.follow ? 'follow' : 'treasure') && recallEnabled('treasure')) await checkTreasure();
       }
       siliconPreference = getSettings()?.silicon; const version = siliconVersion;
+      const entries = [];
       try { await runSiliconMining(client, protocol, config, player, { getSettings, ledger: usageLedger, guard, heldForEvent, dispatchStopped,
         enabled: () => !stop.aborted && runtimeActive() && client.connected !== false && getSettings()?.silicon?.enabled,
-        report: entry => serviceReport('world', '硅矿')({ ...entry, taskKey: 'silicon.enabled' }) }); }
-      catch (error) { phaseFailure('world', '硅矿检查', error, 'silicon.enabled'); }
-      finally { siliconAt = version === siliconVersion ? Date.now() + siliconInterval(getSettings()) : 0; }
+        report: entry => { entries.push(entry); serviceReport('world', '硅矿')({ ...entry, taskKey: 'silicon.enabled' }); } }); }
+      catch (error) { phaseFailure('world', '硅矿检查', error, 'silicon.enabled'); entries.length = 0; }
+      finally {
+        const baseMs = siliconInterval(getSettings());
+        siliconAt = version === siliconVersion
+          ? Date.now() + (entries.length ? skipRetryDelayMs(entries, baseMs) : baseMs) : 0;
+      }
     }
     async function checkHomeland() {
       if (homelandNext() > Date.now()) return;
       try {
         await runHomeland(client, config, { ...homelandOptions, player, ledger: usageLedger,
-          maxActions: 4, maxBatchMs: 2000, shouldYieldQueue,
+          maxActions: 12, maxBatchMs: 12_000, shouldYieldQueue,
           report(entry) {
             summary.world.results.push(entry);
             if (entry.status === 'confirmed') summary.world.planned++;
@@ -866,7 +889,9 @@ export async function runLoop(client, protocol, {
       if (stop.aborted || extendedNext() > Date.now()) return;
       extendedPreference = getSettings();
       const active = () => !stop.aborted && runtimeActive() && client.connected !== false;
+      const entries = [];
       const report = key => entry => {
+        entries.push(entry);
         if (key === 'alliance.enabled') observeStep(key, entry);
         serviceReport('world', key)({ ...entry, taskKey: key });
       };
@@ -879,8 +904,8 @@ export async function runLoop(client, protocol, {
         }
         if (getSettings()?.heroRaid?.enabled) await runHeroRaidAutomation(client, protocol, config, player,
           { getSettings, ledger: usageLedger, enabled: active, report: report('heroRaid.enabled') });
-      } catch (error) { phaseFailure('world', '联盟与活动自动化', error); }
-      finally { extendedAt = Date.now() + 60000; }
+      } catch (error) { phaseFailure('world', '联盟与活动自动化', error); entries.length = 0; }
+      finally { extendedAt = Date.now() + (entries.length ? skipRetryDelayMs(entries, 60_000) : 60_000); }
     }
     async function checkAppointments() {
       if (!scheduler.active() || appointmentNext() > Date.now()) return;
@@ -1045,8 +1070,11 @@ export async function runLoop(client, protocol, {
       if (await radarScan.check(scanRadar)) publishScanDeadline('联盟情报', radarScan);
     }
     async function scanRadar() {
-      try{await runAllianceRadar(client,config,player,{protocol,getSettings,ledger:usageLedger,canUseFleet:id=>runtimeActive()&&!dispatchReservationReason(client,getSettings(),'radar',id),enabled:()=>!stop.aborted&&runtimeActive()&&client.connected,report(entry){summary.world.results.push(entry);if(!entry.skipped)summary.world.planned++;stepLog('world')({...entry,title:entry.label,category:'联盟情报'});}});}
-      catch(error){phaseFailure('world','联盟情报',error);}
+      const entries = [];
+      const baseMs = (getSettings()?.radar?.checkEverySeconds ?? 30) * 1000;
+      try{await runAllianceRadar(client,config,player,{protocol,getSettings,ledger:usageLedger,canUseFleet:id=>runtimeActive()&&!dispatchReservationReason(client,getSettings(),'radar',id),enabled:()=>!stop.aborted&&runtimeActive()&&client.connected,report(entry){entries.push(entry);summary.world.results.push(entry);if(!entry.skipped)summary.world.planned++;stepLog('world')({...entry,title:entry.label,category:'联盟情报'});}});}
+      catch(error){phaseFailure('world','联盟情报',error);entries.length=0;}
+      finally{radarRetryDelayMs = entries.length ? skipRetryDelayMs(entries, baseMs) : baseMs;}
     }
     async function checkForge() {
       if (stop.aborted || !forgeEnabled(getSettings())) return;
@@ -1679,6 +1707,9 @@ export async function runLoop(client, protocol, {
         await checkGuildShip();
         // 海商王有独立的到秒监控；主轮再长，到期也必须在这里接续，不能等到活动段或轮间。
         await checkMerchant();
+        // 家园订单链的每一步很快到期；放在耗时的舰队/情报/硅矿检查之前，
+        // 避免每次只做一步后又被其它检查挡住几十秒。
+        await checkHomeland();
         // 主轮步骤可能持续很久；联盟、工事和超凡英雄检查同样按到期时间在主轮间接续。
         await checkExtended();
         await checkMeritDue();
@@ -1686,7 +1717,6 @@ export async function runLoop(client, protocol, {
         if (mainScanNext() <= Date.now()) await checkDispatch();
         await checkWorldOnline();
         await checkOnlineGift();
-        await checkHomeland();
       },
       afterStep: () => checkFactoryDue({ checkpoint: true }),
     });
@@ -1720,12 +1750,12 @@ export async function runLoop(client, protocol, {
           }
           // 推送或保存设置可能早于原定时间唤醒；必须重读当前到期时间与开关。
           await scheduler.runDue('guildShip', guildShipNext, checkGuildShip);
+          await scheduler.runDue('homeland', homelandNext, checkHomeland);
           await scheduler.runDue('dispatch', dispatchNext, checkDispatch);
           await scheduler.runDue('worldOnlineRewards', worldOnlineNext, checkWorldOnline);
           await scheduler.runDue('onlineGiftRewards', onlineGiftNext, checkOnlineGift);
           await scheduler.runDue('seasonMerit', meritNext, checkMeritDue);
           await scheduler.runDue('expeditionSweep', expeditionNext, checkExpedition);
-          await scheduler.runDue('homeland', homelandNext, checkHomeland);
           const checkUpgrade = !!isEnabled && enabled('upgrade') && upgradeAt <= Date.now();
           if (factorySchedule.due() || checkUpgrade) {
             await scheduler.runDue('factory', () => Math.min(factorySchedule.nextAt(),

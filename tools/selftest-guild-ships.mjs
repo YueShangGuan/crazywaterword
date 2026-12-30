@@ -102,7 +102,7 @@ try{
    }finally{Date.now=originalNow;}
   }
  });
- await check('一小时主循环内按五秒查船，改为三百秒即时生效，船位推送提前唤醒', async () => {
+ await check('跳过时按原因延后，修改间隔即时生效，船位推送提前唤醒', async () => {
   const {runLoop} = await import('../src/loop.mjs');
   const f = fixture(), start = f.state.now, stop = {aborted:false}, checks = [];
   enableOnlyGuildShip(f.settings);
@@ -118,25 +118,23 @@ try{
       rounds:2, everyMs:3600000, allowMutate:true, isEnabled:()=>false, stop,
       sleep:async (ms, signal) => {
         sleeps++;
-        assert.equal(ms, sleeps <= 2 ? 5000 : 300000);
-        if (sleeps === 1) { f.advance(5); return; }
-        if (sleeps === 4) { stop.aborted = true; return; }
-        assert(sleeps < 4);
-        if (sleeps === 2) {
+        assert.equal(ms, [50000, 600000, 300000][sleeps - 1], '跳过按原因延后，修改间隔和成功检查沿用基础间隔');
+        assert(sleeps <= 3);
+        if (sleeps === 3) { stop.aborted = true; return; }
+        if (sleeps === 1) {
           f.advance(1);
           f.settings.guildShip.checkEverySeconds = 300;
           f.client.emit('automationSettingsChanged');
         } else {
-          f.advance(2);
+          f.advance(1);
           f.state.ships = [f.ship()];
           f.client.emit('message', {name:'SCGuildShipOrder', body:{shipId:1, crewId:1}});
         }
         // 只有事件真正唤醒等待，才会在原定截止时间前继续。
         await new Promise(resolve => setImmediate(resolve));
-        if (!signal.aborted) f.advance(ms / 1000);
       },
     });
-    assert.deepEqual(checks, [0, 5, 6, 8]);
+    assert.deepEqual(checks, [0, 1, 2]);
     assert.deepEqual(f.state.writes, [{name:'GuildShipOrderRequest', body:{shipId:1, crewId:1}}]);
   });
  });
@@ -158,7 +156,7 @@ try{
     await run(f);
     assert.equal(schedule.scheduledAt('guildShip'), undefined);
     await run(f);
-    assert.equal(schedule.scheduledAt('guildShip'), f.state.now + 300);
+    assert.equal(schedule.scheduledAt('guildShip'), f.state.now + 600);
     const calls = f.state.calls.length;
     await run(f);
     assert.equal(f.state.calls.length, calls);
@@ -186,7 +184,7 @@ try{
   assert.equal(diagnostics.eligible,0);assert.match(diagnostics.reason,/尚无船长，且未开启申请船长/);
   assert.match(diagnostics.reason,/水姆币 59 低于门槛 60/);assert.equal(f.state.writes.length,0);
  });
- await check('检查间隔沿用真实缺料原因，实际复查后更新结果，重连不保留旧原因',async()=>{
+ await check('缺料跳过按原因延后复查，材料充足后恢复，重连不保留旧原因',async()=>{
   const {rewardSchedule}=await import('../src/reward-schedule.mjs');
   const f=fixture();f.options.scheduler=rewardSchedule(f.client);f.state.stock.橡胶圈=0;
   const reports=[];f.options.report=entry=>reports.push(entry);
@@ -194,7 +192,8 @@ try{
   assert.match(first.reason,/材料不足/);assert.equal((await run(f)).reason,first.reason);
   assert.equal(reports.length,1,'间隔占位不覆盖真实业务日志');
   assert.equal(f.state.calls.length,calls,'间隔中不额外读游戏');
-  f.state.stock.橡胶圈=50;f.advance(61);assert.equal((await run(f)).ok,true);
+  f.state.stock.橡胶圈=50;f.advance(61);assert.equal((await run(f)).skipped,true,'材料不足按原因延后，不再一分钟复查');
+  f.advance(240);assert.equal((await run(f)).ok,true);
   assert.equal((await run(f)).reason,'等待下次检查');
   assert.equal(reports.length,2);
   f.client.emit('login');assert.equal(watchGuildShipPushes(f.client).lastResult,null);

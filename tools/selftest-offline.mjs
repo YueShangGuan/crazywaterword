@@ -8,6 +8,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'cw-offline-'));
 const cases = [
   ['selftest-homeland.mjs'],
+  ['selftest-homeland-state.mjs'],
   ['selftest-homeland-async.mjs'],
   ['selftest-homeland-supplies.mjs'],
   ['selftest-homeland-merge.mjs'],
@@ -105,6 +106,7 @@ const cases = [
   ['selftest-pending-operation.mjs'],
   ['selftest-guard-lifecycle.mjs'],
   ['selftest-loop-scheduler.mjs'],
+  ['selftest-skip-backoff.mjs'],
   ['selftest-factory-loop.mjs', '--offline'],
   ['selftest-production-optimizer.mjs'],
   ['selftest-production-snapshot.mjs'],

@@ -208,10 +208,11 @@ try {
       f.state.orders = [{ slot: 0, orderId: 1, orderType: 1, expireTs: Math.floor(Date.now() / 1000) + 1000,
         reqs: [{ pieceCfgId: '鱼2', count: 2 }] }];
       Object.assign(f.settings.homeland, { enabled: true, limitedOrders: true, reserveStamina: 2 });
+      const startedAt = Math.floor(Date.now() / 1000);
       await runHomeland(f.client, h.config, { ...f.options, maxActions: 1 });
       assert.equal(f.state.writes.length, 1);
       const readyAt = f.state.cells[0].piece.produceCdTs;
-      assert.equal(readyAt, Math.floor(Date.now() / 1000) + 5);
+      assert(readyAt >= startedAt + 5 && readyAt <= Math.floor(Date.now() / 1000) + 5);
       f.client.serverClockOffsetMs += 1000;
       const waiting = await runHomeland(f.client, h.config, f.options);
       assert.equal(f.state.writes.length, 1);

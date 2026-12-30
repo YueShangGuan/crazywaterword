@@ -6,6 +6,7 @@ import { toNumber } from './client.mjs';
 import { goodsRubyPrice, readDiamondBalance, readGoodsPurchaseBalances } from './goods-purchase.mjs';
 import { readOrderReservedStock, beginOrderMaterialSpend, cancelOrderMaterialSpend,
   confirmOrderMaterialOperation, refreshOrderMaterialSpends } from './order-reservations.mjs';
+import { skipRetryDelayMs } from './skip-backoff.mjs';
 
 const activityByClient = new WeakMap(), busy = new WeakSet();
 const rows = (config, table) => config?.tables?.[table]?.data ?? [];
@@ -259,6 +260,11 @@ export async function readGuildShips(client, protocol, config, {player,getSettin
   view.now=nowOf(client);
   Object.assign(view,{state:'ready',identity:stamp,playerId,guildId,worldId:exactAutomationId(player.worldId),ships,own,heroes,
     period:reply.period,maxShipNum:param.shipNum,prepareSeconds:param.duration*60,batch:guildShipBatch(view.now,param.time),activityEndTime});
+  // 队列已满时按最早回港时间复查；没有回港时间时由调用方按跳过原因延后。
+  if (own.length >= param.shipNum) {
+    const arrivals = own.map(ship => ship.arrival).filter(time => valid(time) && time > view.now);
+    if (arrivals.length) view.nextCheckAt = Math.min(...arrivals);
+  }
   // 保留本人船位供已发送申请核对，但结算期不再生成新候选或备料需求。
   const reason=closedReason(activityEndTime,view.now);
   if(reason)return {...view,state:'blocked',reason};
@@ -433,7 +439,9 @@ export async function serviceGuildShips(client,protocol,config,{player,getSettin
     busy.delete(client);
     // 检查期间收到的推送或配置变更仍需在下一个调度点处理。
     if (scheduler && state.revision === startedRevision && preference === JSON.stringify(prefOf(getSettings()))) {
-      const next = opensAt ?? Math.min(scheduler.now() + pref.checkEverySeconds, nextBatchAt ?? Infinity);
+      const baseMs = Math.max(1, pref.checkEverySeconds) * 1000;
+      const delay = skipRetryDelayMs(state.lastResult ? [state.lastResult] : [], baseMs);
+      const next = opensAt ?? Math.min(scheduler.now() + Math.ceil(delay / 1000), nextBatchAt ?? Infinity);
       scheduler.defer('guildShip', next);
     }
   }

@@ -8,6 +8,7 @@ import { planHomelandProduction } from './homeland-production.mjs';
 import { planHomelandSupplies } from './homeland-supplies.mjs';
 import { planHomelandBoard } from './homeland-board.mjs';
 import { quoteHomelandOrder, liveLimitedOrders, HOMELAND_LIMITED_LIMITS } from './homeland-limited.mjs';
+import { watchHomelandState } from './homeland-state.mjs';
 
 const COIN = '家园币', SHOP = 15;
 const requests = {
@@ -103,19 +104,12 @@ const quantities = pieces => {
   return out;
 };
 
-// Business state is always read before the complete bag, including reconciliation.
-async function snapshot(client, config, options) {
-  const home = await read(client, options, 'Homeland');
+function parseSnapshot(client, config, { home, workshop, shop, counterInfo, heroInfo, resourceInfo, itemInfo }) {
   const level = count(home.level ?? 0, '家园等级'), floor = count(home.floor ?? 0, '楼层');
   if (level === 0) throw Error('请先在游戏完成家园开启引导，再刷新家园');
   const techLevel = count(home.techLevel ?? 0, '科技等级');
   const task = list(home.task ?? [], '打扫进度').map(id => count(id, '打扫任务编号'));
   const feat = count(home.feat ?? 0, '家园功勋');
-  const next = table(config, 'HomelandLevelCfg').find(row => row.level === level + 1);
-  const [workshop, shop, counterInfo, heroInfo] = await readBatch(client, options, [
-    ['DualCombineInfo'], ['ShopInfo', { type: SHOP }], ['CounterInfo'],
-    ...(next?.heroStar?.length ? [['AllHero']] : []),
-  ]);
   const cells = list(workshop.cells, '工坊棋盘');
   const cellIds = cells.map(cell => count(cell.cellId, '棋盘格子'));
   if (new Set(cellIds).size !== cellIds.length || cells.some(cell => ![0, 1, 2].includes(cell.state))) throw Error('棋盘格子状态无效');
@@ -136,9 +130,6 @@ async function snapshot(client, config, options) {
   if (matches.length > 1) throw Error('家园累计消费计数重复');
   const spent = matches.length ? count(matches[0].num, '家园累计消费') : 0;
   const heroes = heroInfo ? list(heroInfo.heroes, '英雄星级') : [];
-  // Inventory must follow all business evidence, especially when settling a
-  // previously unknown spend. Only the two independent inventory reads overlap.
-  const [resourceInfo, itemInfo] = await readBatch(client, options, [['AllResource'], ['AllItem']]);
   const resources = list(resourceInfo.list, '资源库存');
   const staminaRows = resources.filter(row => row.res === 8);
   if (staminaRows.length > 1) throw Error('工坊体力记录重复');
@@ -153,6 +144,35 @@ async function snapshot(client, config, options) {
     emptyCells: cells.filter(cell => cell.state === 2 && !cell.piece).length,
     placed: list(home.orna ?? [], '家具').length, day: dayOf(clock(client)), now: clock(client),
   };
+}
+
+// Business state is always read before the complete bag, including reconciliation.
+async function readSnapshotInputs(client, config, options) {
+  const home = await read(client, options, 'Homeland');
+  const level = count(home.level ?? 0, '家园等级');
+  if (level === 0) throw Error('请先在游戏完成家园开启引导，再刷新家园');
+  const next = table(config, 'HomelandLevelCfg').find(row => row.level === level + 1);
+  const [workshop, shop, counterInfo, heroInfo] = await readBatch(client, options, [
+    ['DualCombineInfo'], ['ShopInfo', { type: SHOP }], ['CounterInfo'],
+    ...(next?.heroStar?.length ? [['AllHero']] : []),
+  ]);
+  // Inventory must follow all business evidence, especially when settling a
+  // previously unknown spend. Only the two independent inventory reads overlap.
+  const [resourceInfo, itemInfo] = await readBatch(client, options, [['AllResource'], ['AllItem']]);
+  return { home, workshop, shop, counterInfo, heroInfo, resourceInfo, itemInfo };
+}
+
+async function snapshot(client, config, options, { fresh = false } = {}) {
+  const cache = watchHomelandState(client);
+  if (!fresh) {
+    const inputs = cache.inputs();
+    if (inputs) {
+      const level = count(inputs.home.level ?? 0, '家园等级');
+      const next = table(config, 'HomelandLevelCfg').find(row => row.level === level + 1);
+      if (!next?.heroStar?.length || inputs.heroInfo) return parseSnapshot(client, config, inputs);
+    }
+  }
+  return parseSnapshot(client, config, await readSnapshotInputs(client, config, options));
 }
 
 function businessConfirmed(expected, state) {
@@ -631,7 +651,11 @@ export async function executeHomeland(client, config, options) {
   const epoch = client.connectionEpoch, scope = scopeOf(options.player);
   const active = () => (!options.enabled || options.enabled()) && client.connected !== false
     && epoch === client.connectionEpoch && scopeOf(options.player) === scope;
-  const state = await snapshot(client, config, { ...options, enabled: active });
+  const cache = watchHomelandState(client);
+  const useCache = options.automatic === true;
+  // 自动订单在调用方刚读完状态并据此算出本次票据；复用该快照，
+  // 发送前仍会用 final 快照重新核对，减少一次整包重复读取。
+  const state = options.initialState ?? await snapshot(client, config, { ...options, enabled: active }, { fresh: !useCache });
   reconcile(options, state);
   const scoped = options.automatic ? planForScope(config, state, { ...options, clientProtocol: client.protocol }, options.scope)
     : { view: plan(config, state, { ...options, clientProtocol: client.protocol }) };
@@ -647,12 +671,12 @@ export async function executeHomeland(client, config, options) {
     costs: action.coinCost ? [{ id: COIN, num: action.coinCost }]
       : action.staminaCost ? [{ id: 'DUAL_COMBINE_STAMINA', num: action.staminaCost }] : [],
     verifyGrowth: async connection => businessConfirmed(action.expected, await snapshot(connection, config,
-      { ...options, enabled: () => connection.connected !== false && scopeOf(options.player) === scope })) };
+      { ...options, enabled: () => connection.connected !== false && scopeOf(options.player) === scope }, { fresh: true })) };
   let hold, ticket, attempted = false, writeRejected = false;
   try {
     if (!permitted()) return { status: 'cancelled', message: '家园操作已关闭或连接已变化' };
     ticket = await options.guard.before(step);
-    const final = await snapshot(client, config, { ...options, enabled: active });
+    const final = await snapshot(client, config, { ...options, enabled: active }, { fresh: !useCache });
     const freshScoped = options.automatic ? planForScope(config, final, { ...options, clientProtocol: client.protocol }, options.scope)
       : { view: plan(config, final, { ...options, clientProtocol: client.protocol }) };
     const fresh = freshScoped?.view?.actions.find(row => row.id === id);
@@ -674,6 +698,9 @@ export async function executeHomeland(client, config, options) {
         if (!order || (count(order.expireTs ?? 0, '订单到期时间') > 0 && count(order.expireTs, '订单到期时间') <= clock(client))) throw Object.assign(Error('订单已到期'), { notSent: true });
       }
     };
+    const cacheReady = useCache && cache.ready();
+    const revisionBeforeWrite = cache.revision;
+    let writeFailed = false;
     try {
       attempted = true;
       if (response) {
@@ -697,9 +724,21 @@ export async function executeHomeland(client, config, options) {
       writeRejected = error.notSent === true || !!(error.prompt && error.request === request);
       if (writeRejected) throw error;
       // Missing acknowledgements are resolved only by business evidence below.
+      writeFailed = true;
     }
-    const after = await snapshot(client, config, { ...options, enabled: active });
-    if (!fullyConfirmed(action.expected, after)) throw Error('等待游戏回读确认进度与库存');
+    // 生产/合成/交单只通过推送和动作回执改变棋盘、订单与库存；等待这批推送后再用缓存确认。
+    // 涉及仓库或其它无推送字段的动作仍读取完整快照，结果未知时也会强制真实回读。
+    const pushedAfter = cacheReady && !writeFailed && ['produceOrders', 'mergeOrders', 'submitOrders'].includes(action.kind);
+    if (pushedAfter) await cache.waitForChange(revisionBeforeWrite, 300);
+    let after = await snapshot(client, config, { ...options, enabled: active }, { fresh: !pushedAfter });
+    if (!fullyConfirmed(action.expected, after)) {
+      if (pushedAfter) {
+        cache.invalidate();
+        after = await snapshot(client, config, { ...options, enabled: active }, { fresh: true });
+      }
+      if (!fullyConfirmed(action.expected, after)) throw Error('等待游戏回读确认进度与库存');
+    }
+    options.onAfterSnapshot?.(after);
     if (['produceOrders', 'openSupplies', 'useSupplies', 'takeRewards'].includes(action.kind)) ledger.resolveKey(action.key, true, confirmedDetails({ expected: action.expected, label: action.detail }));
     else ledger.confirm(hold);
     const result = { status: 'confirmed', ok: true, message: action.detail + '，已确认', label: action.detail };
@@ -707,6 +746,7 @@ export async function executeHomeland(client, config, options) {
     return result;
   } catch (error) {
     const notSent = !attempted || (writeRejected && error.notSent === true);
+    if (!notSent) cache.invalidate();
     if (notSent || writeRejected) ledger.cancel(hold);
     await options.guard.cancel(step, ticket, { notSent, error: writeRejected ? error : { message: error.message } });
     return { status: notSent ? 'cancelled' : writeRejected ? 'rejected' : 'pending',
@@ -742,10 +782,13 @@ export async function runHomeland(client, config, options) {
     if (!pref.limitedOrders) limitedTargets.delete(targetScope);
     const completion = scopeOf(options.player) + 'daily:' + dayOf(now) + ':' + digest([pref.freeStamina, pref.freeBox]);
     if (dailyOnly && options.ledger.hasDailyCompletion(completion)) return [];
+    let carried = null;
     for (let i = 0; i < maxActions && options.enabled() && homelandEnabled(options.getSettings()); i++) {
       const reason = available(client, config, options.player);
       if (reason) { report({ skipped: true, message: reason }); break; }
-      const state = await snapshot(client, config, options);
+      // 上一动作确认后的回读快照可以直接作为下一步规划输入；发送前仍会单独复查。
+      let state = carried; carried = null;
+      if (!state) state = await snapshot(client, config, options);
       reconcile(options, state);
       const current = settingsOf(options);
       const decision = selectHomelandAutomatic(config, state, { ...options, getSettings: options.getSettings,
@@ -767,11 +810,12 @@ export async function runHomeland(client, config, options) {
         break;
       }
       const outcome = await executeHomeland(client, config, { ...options, id: action.id, token: action.token, automatic: true,
+        initialState: state, onAfterSnapshot: next => { carried = next; },
         scope: decision.target ? { mode: 'limited', identity: decision.target.identity } : { mode: 'routine' },
         activeLimitedKey: decision.activeKey,
         guard: createActionGuard(client, options.getSettings, options.ledger, { player: options.player, config, enabled: options.enabled }) });
       report(outcome);
-      if (outcome.status !== 'confirmed') break;
+      if (outcome.status !== 'confirmed') { carried = null; break; }
       if (i + 1 === maxActions || Date.now() - started >= (options.maxBatchMs ?? Infinity) || options.shouldYieldQueue?.()) {
         resumeSoon = true;
         break;

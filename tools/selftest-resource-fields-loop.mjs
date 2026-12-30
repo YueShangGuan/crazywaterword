@@ -47,11 +47,11 @@ try {
     const f = fixture(); f.settings().resourceFields.enabled = false; await f.run();
     assert(!f.client.reads.some(r => r.name === 'MyResFieldsRequest')); assert.equal(f.client.writes.length, 0); f.clean();
   });
-  await test('主循环休眠时按照资源田检查间隔接续派遣', async () => {
+  await test('主循环休眠时汽油不足按原因延后，补足后接续派遣', async () => {
     const f = fixture(2); f.state.fuel = 0;
     f.sleepHook = ms => { wall += ms; f.state.fuel = 6000; };
     f.reportHook = () => { if (f.client.writes.length) f.stop.aborted = true; };
-    await f.run(); assert.deepEqual(f.sleeps, [120000]); assert.equal(f.client.writes.length, 1); f.clean();
+    await f.run(); assert.deepEqual(f.sleeps, [300000]); assert.equal(f.client.writes.length, 1); f.clean();
   });
   await test('先占可用的低级种子田，下轮发现高级种子田后在满额下换田', async () => {
     const f = fixture(2);

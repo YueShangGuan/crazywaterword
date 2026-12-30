@@ -95,6 +95,7 @@ const core = [
   'tools/selftest-appointment-settings-http.mjs',
   'tools/selftest-client-heartbeat.mjs',
   'tools/selftest-automation.mjs',
+  'tools/selftest-skip-backoff.mjs',
   'tools/selftest-boats.mjs',
   'tools/selftest-gather-controls.mjs',
   'tools/selftest-mail.mjs',
@@ -153,6 +154,7 @@ const core = [
 
 const progression = [
   'tools/selftest-homeland.mjs',
+  'tools/selftest-homeland-state.mjs',
   'tools/selftest-homeland-async.mjs',
   'tools/selftest-homeland-limited.mjs',
   'tools/selftest-homeland-supplies.mjs',
